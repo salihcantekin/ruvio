@@ -4,6 +4,8 @@ Notable changes to `ruvio-ui`, the web console (Docker image and host binaries).
 
 ## Unreleased
 
+- The console's session id no longer falls back to `Math.random()`: where the browser has neither `crypto.randomUUID` nor `crypto.getRandomValues`, loading the console now fails with an error instead of using a guessable id (every current browser has `getRandomValues`, also on plain HTTP). Verified: the console's unit tests (`npm test` in `clients/ruvio-ui/web`).
+
 ## 0.2.1 - 2026-11-29
 
 - Overview: a **Restart** panel lists every answering node with its durability profile. "Restart..." opens a confirmation that says what a stop costs (under `memory` every key is lost and a tick is required; the UI then sends `SHUTDOWN NOSAVE`), then sends `SHUTDOWN` to that node and waits until it answers again. It needs a server with `SHUTDOWN` (the `dev` server) and an ACL user that may run it, and a supervisor that starts the node again. Checked with browser tests on a mocked API (desktop and phone) and unit tests; against a real node and a real supervisor: not checked.

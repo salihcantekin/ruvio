@@ -2,7 +2,7 @@
 // Probe for scripts/client_faults.py: writes fault:<name>:<i> = i with durability replicas 1, reads
 // each key back, and keeps going through a failover until a line arrives on stdin. Environment:
 // RUVIO_SEEDS, RUVIO_PROBE_NAME and, for TLS, RUVIO_PROBE_CA (PEM path). Output, one line each:
-// ready, ack <i>, err <i> <text>, bad <i> <value>, done.
+// ready, ack <i>, err <i> <text>, bad <i>, done.
 //
 //   npm run build:test
 //   python3 scripts/client_faults.py target/debug/ruvio
@@ -29,7 +29,7 @@ for (let i = 1; !stop; ) {
   try {
     await client.set(key, String(i));
     const got = await client.get(key);
-    if (got !== String(i)) console.log(`bad ${i} ${got}`);
+    if (got !== String(i)) console.log(`bad ${i}`);
     console.log(`ack ${i}`);
     i++;
   } catch (error) {
