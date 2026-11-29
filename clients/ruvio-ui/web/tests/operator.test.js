@@ -190,7 +190,7 @@ test("JSON helpers address only what the server can address", async () => {
   assert.equal(present("JSON.GET", bulk('"text"')).type, "scalar");
 });
 
-test("generateUuid falls back gracefully in non-secure HTTP contexts", () => {
+test("generateUuid falls back to getRandomValues and refuses to use Math.random", () => {
   const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
   // 1. Native crypto.randomUUID (secure context)
@@ -198,24 +198,22 @@ test("generateUuid falls back gracefully in non-secure HTTP contexts", () => {
   assert.match(standard, uuidRegex);
   assert.equal(standard.length, 36);
 
-  const origRandomUuid = crypto.randomUUID;
-  const origGetRandomValues = crypto.getRandomValues;
+  // The methods live on the prototype: hide them with own properties and remove those afterwards.
+  const hide = (name) => Object.defineProperty(crypto, name, { value: undefined, configurable: true });
 
   try {
     // 2. Fallback to crypto.getRandomValues (non-secure context in modern browsers)
-    delete crypto.randomUUID;
+    hide("randomUUID");
     const getRandomValuesUuid = generateUuid();
     assert.match(getRandomValuesUuid, uuidRegex);
     assert.equal(getRandomValuesUuid.length, 36);
 
-    // 3. Fallback to Math.random (no Web Crypto available)
-    delete crypto.getRandomValues;
-    const mathRandomUuid = generateUuid();
-    assert.match(mathRandomUuid, uuidRegex);
-    assert.equal(mathRandomUuid.length, 36);
+    // 3. No Web Crypto available: the session id is never made from Math.random()
+    hide("getRandomValues");
+    assert.throws(() => generateUuid(), /secure random number source/);
   } finally {
-    crypto.randomUUID = origRandomUuid;
-    crypto.getRandomValues = origGetRandomValues;
+    delete crypto.randomUUID;
+    delete crypto.getRandomValues;
   }
 });
 
