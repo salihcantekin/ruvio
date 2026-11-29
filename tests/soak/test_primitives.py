@@ -209,6 +209,53 @@ class Idem(unittest.TestCase):
         self.assertEqual(check.check_file(r.write())["counts"]["durable"]["lost_effect"], 1)
 
 
+class DoubleHolderScan(unittest.TestCase):
+    """The double-holder check counts earlier holds with a sorted list, not a scan of all of them."""
+
+    def grants(self, n, seed, overlap):
+        import random
+
+        rng = random.Random(seed)
+        ops, releases = [], {}
+        for number in range(n):
+            start = number * 10 + rng.randint(0, 5)
+            op = check.Op({"p": f"w{number % 3}", "f": "lease", "k": "lock", "pr": "default", "v": [1, 30_000], "t": start})
+            op.type, op.v, op.end = "ok", number + 1, start + rng.randint(1, 4)
+            ops.append(op)
+            hold = rng.randint(1, overlap)
+            release = check.Op({"p": op.p, "f": "release", "k": "lock", "pr": "default", "v": op.v, "t": op.end + hold})
+            release.type, release.v, release.end = "ok", 1, op.end + hold + 1
+            releases[(op.p, op.v)] = release
+        return ops, releases
+
+    def reference(self, grants, releases):
+        """The scan the check used before: every earlier hold looked at for every grant."""
+        result = check.Result()
+        holds = sorted(check._holds(grants, releases, {"lock": 30_000 * 1_000_000}, result), key=lambda h: h[0])
+        found = 0
+        for grant in grants:
+            count = sum(1 for start, end, other in holds if start < grant.start and other is not grant and end > grant.end)
+            found += count >= 1
+        return found
+
+    def test_it_finds_the_same_double_holders_as_the_full_scan(self):
+        for seed, overlap in ((1, 5), (2, 40), (3, 400)):
+            grants, releases = self.grants(300, seed, overlap)
+            expected = self.reference(grants, releases)
+            ops = list(grants) + list(releases.values())
+            result = check.Result()
+            check.check_locks(ops, result)
+            self.assertEqual(result.counts["default"]["double_holder"], expected, (seed, overlap))
+
+    def test_a_day_of_lock_traffic_is_checked_in_seconds(self):
+        import time
+
+        grants, releases = self.grants(200_000, 7, 3)
+        started = time.monotonic()
+        check.check_locks(list(grants) + list(releases.values()), check.Result())
+        self.assertLess(time.monotonic() - started, 30)
+
+
 class IdemKeys(unittest.TestCase):
     """The workers never start a request again after its record's time to live."""
 

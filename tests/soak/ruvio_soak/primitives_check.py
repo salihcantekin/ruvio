@@ -27,7 +27,7 @@ primary lease or `CLIENT DURABILITY`); `ok` otherwise. `sum_mismatch`, `negative
 from __future__ import annotations
 
 import json
-from bisect import bisect_left
+from bisect import bisect_right, insort
 from collections import defaultdict
 from pathlib import Path
 
@@ -131,13 +131,18 @@ def check_locks(ops: list[Op], result: Result) -> None:
             if best[1] is not None and grant.v <= best[0]:
                 result.note(profile, "token_regression", f"{key}: token {grant.v} after {best[0]} had been returned")
         holds = sorted(_holds(grants, releases, ttl_ns, result), key=lambda hold: hold[0])
-        starts = [hold[0] for hold in holds]
-        for grant in grants:
-            # Holders that certainly held the lock during the whole call of this grant.
-            count = 0
-            for start, end, other in holds[: bisect_left(starts, grant.start)]:
-                if other is not grant and end > grant.end:
-                    count += 1
+        # Holders that certainly held the lock during the whole call of a grant: holds that began
+        # before the call and end after its reply. Grants in order of their start, the ends of
+        # the holds that began earlier kept sorted: one bisect per grant, not a scan of every
+        # earlier hold (a day of lock traffic is a few hundred thousand holds per key). A grant's
+        # own hold begins at its reply, never before its call, so it is never counted.
+        ends: list[float] = []
+        taken = 0
+        for grant in sorted(grants, key=lambda op: op.start):
+            while taken < len(holds) and holds[taken][0] < grant.start:
+                insort(ends, holds[taken][1])
+                taken += 1
+            count = len(ends) - bisect_right(ends, grant.end)
             if count >= maximum[key]:
                 result.note(profile, "double_holder", f"{key}: token {grant.v} granted while {count} holders held it (max {maximum[key]})")
 
