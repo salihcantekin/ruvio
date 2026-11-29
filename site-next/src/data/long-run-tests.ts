@@ -9,9 +9,31 @@ export type LongRun = {
   duration: string;
   tested: string[];
   result: string[];
+  /** "passed" when every check passed; "mixed" when some failed or were not measured. */
+  outcome?: "passed" | "mixed";
 };
 
 export const longRuns: LongRun[] = [
+  {
+    date: "2026-11-27",
+    title: "Twenty-three hours of load and failures",
+    environment: "Azure, 3 nodes (4 vCPU, 16 GB, one 1 TB Premium SSD each) and a load machine (8 vCPU)",
+    duration: "23 hours of load with 80 faults of twelve kinds; the 3 quiet hours at the end had none",
+    outcome: "mixed",
+    tested: [
+      "55.9 million counter, list and register operations in three modes, plus locks, semaphores, transfers and idempotent requests, every one recorded and checked at the end",
+      "A background load of six processes over a key space of a million keys",
+      "80 faults: primary, replica and coordinator leader killed, a replica frozen, a whole machine killed or cut off the network, network delay and loss, the coordinator leader partitioned, slots moved between groups, and every data process killed and restarted three times",
+      "19 pass or fail checks; 13 passed, 5 failed and 1 was not measured",
+    ],
+    result: [
+      "Passed: no acknowledged write lost or read stale in the mode that waits for both replicas, none lost on the group that syncs every write after the three full restarts, every fault healed within 7.3 seconds of its end (a slot move within 34), no crash, no panic, replica lag under 0.8 seconds, descriptors, threads, write-ahead log and Raft log bounded, free disk never below 94 %",
+      "Failed: 17 failovers, five of them with no injected fault (two on a host whose disk stalled, two after a one to two second delay of the coordinator leader's write that no measurement explains); the writes of the weaker modes that were lost or read stale were all around a failover",
+      "Failed: the memory of the data nodes kept growing by 9 to 21 MB an hour in the last hours after the faults had ended; the cause is not known",
+      "Failed: eight anomalies around one slot move that overlapped a failover; 549 operations with an unknown outcome outside the fault windows, most within a minute of a failover or a disk stall; one slow p99 after a coordinator leader kill",
+      "Not measured: whether every lock is linearizable, the checker did not finish on a history this long. The run did not pass",
+    ],
+  },
   {
     date: "2026-11-13",
     title: "Twelve hours of load and failures",
