@@ -193,6 +193,7 @@ def read_all(cluster: Cluster, port: int, name: str, last: int) -> list[bytes | 
     raw = socket.create_connection(("127.0.0.1", port), timeout=10)
     if cluster.tls:
         context = ssl.create_default_context(cafile=str(cluster.tls["ca"]))
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         raw = context.wrap_socket(raw, server_hostname="127.0.0.1")
     with raw:
         stream = raw.makefile("rwb")
