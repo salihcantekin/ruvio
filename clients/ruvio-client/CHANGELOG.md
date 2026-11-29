@@ -4,6 +4,8 @@ Notable changes to the Rust client crate `ruvio-client`. New entries go under "U
 
 ## Unreleased
 
+## 0.5.1 - 2026-11-29
+
 - `Client::shutdown` sends `SHUTDOWN [SAVE|NOSAVE]`: the server stops like `SIGTERM`; under durability `memory` it refuses without `NOSAVE`.
 - `Client::database()` tracks the currently selected database on the connection, updated on successful `SELECT` commands.
 

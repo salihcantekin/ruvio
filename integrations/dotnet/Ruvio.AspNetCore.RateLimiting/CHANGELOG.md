@@ -4,6 +4,8 @@ Notable changes to the NuGet package `Ruvio.AspNetCore.RateLimiting`. New entrie
 
 ## Unreleased
 
+## 0.3.0 - 2026-11-29
+
 - An invalid remaining allowance in a `LIMIT` reply is no longer treated as an outage, so `FailOpen` does not let the request through for it and the circuit breaker does not count it.
 - Docs: `Retry-After` is exact for sliding and token windows, and the fail-open wording matches `Outage.Mode`.
 - Needs Ruvio.Client 0.4.0; the sliding and token modes need a server with the `LIMIT` sliding/token modes.
