@@ -33,7 +33,11 @@ for (let i = 1; !stop; ) {
     console.log(`ack ${i}`);
     i++;
   } catch (error) {
-    console.log(`err ${i} ${(error as Error).constructor.name}`);
+    // Only a class name from this list is printed, never text taken from the error object.
+    const kind = ['ConnectionError', 'ReplyError', 'RuvioError', 'TypeError', 'Error'].find(
+      (known) => known === (error as Error).constructor.name,
+    );
+    console.log(`err ${i} ${kind ?? 'other'}`);
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
 }
