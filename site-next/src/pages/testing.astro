@@ -21,7 +21,9 @@ import { longRuns } from "../data/long-run-tests";
               <p class="when">{run.date}</p>
               <h2>{run.title}</h2>
             </div>
-            <span class="passed">Passed</span>
+            {run.outcome === "mixed"
+              ? <span class="mixed">Did not pass</span>
+              : <span class="passed">Passed</span>}
           </header>
           <dl class="facts">
             <div><dt>Where</dt><dd>{run.environment}</dd></div>
@@ -56,7 +58,7 @@ import { longRuns } from "../data/long-run-tests";
           out-of-order writes and for stale reads.
         </p>
         <p>
-          The run then judges 17 checks, each with a fixed threshold: correctness in every mode, recovery time, no
+          The run then judges 17 checks (19 since the 23-hour run), each with a fixed threshold: correctness in every mode, recovery time, no
           failover the test did not cause, no crash, latency and throughput in the last quiet hours against the first,
           and memory, file descriptors, disk and the Raft log bounded. Each host's disk is sampled too, so a slowdown
           of the cloud disk is told apart from one of the server. A run passes only when every check passes.
@@ -81,6 +83,10 @@ import { longRuns } from "../data/long-run-tests";
     border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px;
   }
   .passed::before { content: "✓ "; color: var(--accent); }
+  .mixed {
+    flex: none; font-size: 14px; font-weight: 600; color: var(--ink);
+    border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px;
+  }
   .facts { margin: 0; display: flex; flex-wrap: wrap; gap: 8px 32px; }
   .facts div { display: flex; gap: 8px; }
   .facts dt { color: var(--faint); font-size: 15px; }
