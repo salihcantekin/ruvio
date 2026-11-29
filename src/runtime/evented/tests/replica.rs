@@ -810,6 +810,88 @@ fn an_idle_replica_applies_a_burst_without_waiting_for_its_timers() {
     join_within(replica, PATIENCE).unwrap();
 }
 
+/// Under `always` a replica logs the frames of one drain as one group with one sync, as its
+/// primary does for a client batch. One sync per frame let a busy primary outrun its
+/// replicas: they fell behind, durable replies timed out and the replicas' own clients
+/// waited behind the syncs.
+#[test]
+fn an_always_replica_syncs_once_per_drained_batch_not_per_frame() {
+    let primary_dir = tempfile::tempdir().unwrap();
+    let replica_dir = tempfile::tempdir().unwrap();
+    let ports = crate::test_ports::reserve();
+    let replication = ports.address_at(0);
+    let persistence = |directory: &std::path::Path, profile| PersistenceConfig {
+        profile,
+        data_dir: directory.to_path_buf(),
+        ..PersistenceConfig::default()
+    };
+    let (primary_address, primary_stop, primary) = serve_with(|config| {
+        config.persistence = persistence(primary_dir.path(), crate::DurabilityProfile::Everysec);
+        config.replication = crate::config::ReplicationConfig {
+            role: crate::config::ReplicationRole::Primary,
+            listen: Some(replication),
+            primary: None,
+            primary_name: None,
+            ..Default::default()
+        };
+    });
+    let (replica_address, replica_stop, replica) = serve_with(|config| {
+        config.persistence = persistence(replica_dir.path(), crate::DurabilityProfile::Always);
+        config.replication = crate::config::ReplicationConfig {
+            role: crate::config::ReplicationRole::Replica,
+            listen: None,
+            primary: Some(replication),
+            primary_name: None,
+            ..Default::default()
+        };
+    });
+
+    let records = 20_000u64;
+    let mut burst = Vec::new();
+    for index in 0..records {
+        burst.extend_from_slice(&resp(&[&[b"SET", format!("k{index}").as_bytes(), b"v"]]));
+    }
+    let replies = request_within(primary_address, &burst, Duration::from_secs(20));
+    assert_eq!(replies.len(), records as usize * b"+OK\r\n".len());
+    let applied = wait_for_info(replica_address, "wal_last_sequence", |sequence| {
+        sequence >= records
+    });
+    let syncs = replica_wal_syncs(replica_address);
+    eprintln!("always replica: {applied} records, {syncs} syncs");
+
+    // Every record is on the replica's disk: a restart replays all of them.
+    let limits = ProtocolLimits::default();
+    assert!(matches!(
+        crate::persistence::read_frames(replica_dir.path(), 0, records - 1, records, limits),
+        Ok(crate::persistence::FrameRead::Frames(frames)) if frames.len() == 1
+    ));
+    primary_stop.request();
+    replica_stop.request();
+    join_within(primary, PATIENCE).unwrap();
+    join_within(replica, PATIENCE).unwrap();
+
+    // One sync per frame would be `records`; a drain takes up to 256 frames. The bound is
+    // loose so that a slow runner whose drains catch the queue nearly empty still passes.
+    assert!(syncs >= 1, "the replica's syncs are counted");
+    assert!(
+        syncs <= records / 8,
+        "{syncs} syncs for {records} replicated records: the replica syncs per frame"
+    );
+}
+
+fn replica_wal_syncs(address: SocketAddr) -> u64 {
+    let metrics = request(address, &resp(&[&[b"INFO", b"prometheus"]]));
+    let metrics = String::from_utf8(metrics).unwrap();
+
+    metrics
+        .lines()
+        .find_map(|line| {
+            line.starts_with("ruvio_wal_syncs_total{")
+                .then(|| line.rsplit(' ').next().unwrap().parse().unwrap())
+        })
+        .unwrap_or_else(|| panic!("{metrics}"))
+}
+
 #[test]
 fn a_replica_keeps_applying_writes_after_a_copied_publish() {
     let primary_dir = tempfile::tempdir().unwrap();
@@ -1018,14 +1100,44 @@ fn replica_whose_log_sync_failed_reports_the_link_down() {
         .lock()
         .unwrap()
         .retain(|dir| dir != replica_dir.path());
-    primary_stop.request();
     replica_stop.request();
+    // The frame was applied in its group before the sync failed, as a primary's batch is:
+    // no checkpoint may cover it (`checkpoint_may_cover`), so the replica ends with the
+    // log's error, as an `always` primary does.
+    let ended = join_within(replica, PATIENCE);
+
+    // Its log holds every synced frame: a restart replays it and takes the cut frame from
+    // the primary again.
+    let (restarted_address, restarted_stop, restarted) = serve_with(|config| {
+        config.persistence = persistence(replica_dir.path(), crate::DurabilityProfile::Always);
+        config.replication = crate::config::ReplicationConfig {
+            role: crate::config::ReplicationRole::Replica,
+            listen: None,
+            primary: Some(replication),
+            primary_name: None,
+            ..Default::default()
+        };
+    });
+    wait_for_info(restarted_address, "wal_last_sequence", |sequence| {
+        sequence >= 2
+    });
+    let values = request(
+        restarted_address,
+        &resp(&[&[b"GET", b"first"], &[b"GET", b"second"]]),
+    );
+    restarted_stop.request();
+    primary_stop.request();
+    join_within(restarted, PATIENCE).unwrap();
     join_within(primary, PATIENCE).unwrap();
-    join_within(replica, PATIENCE).unwrap();
+    assert!(
+        ended.is_err(),
+        "a replica whose log failed must not end as a clean save"
+    );
     assert!(
         reported,
         "a replica that cannot log frames must not report its link up"
     );
+    assert_eq!(values, b"$1\r\n1\r\n$1\r\n2\r\n");
 }
 
 /// A primary restart breaks the link while frames of the old link still wait in the
@@ -1269,6 +1381,334 @@ fn a_durable_connection_waits_for_its_replica_and_is_refused_without_one() {
 
     primary_stop.request();
     join_within(primary, PATIENCE).unwrap();
+}
+
+/// `RUVIO FENCE` pauses writes on a primary for a bounded time: writes are refused with a
+/// retryable line, reads still work, the pause ends by itself and `RUVIO FENCE 0` lifts it.
+#[test]
+fn a_fence_pauses_writes_on_a_primary_until_it_expires_or_is_lifted() {
+    let ports = crate::test_ports::reserve();
+    let replication = ports.address_at(0);
+    let (address, stop, server) = serve_with(|config| {
+        config.replication = crate::config::ReplicationConfig {
+            role: crate::config::ReplicationRole::Primary,
+            listen: Some(replication),
+            ..Default::default()
+        };
+    });
+    let paused: &[u8] = b"-NOREPLICAS Writes are paused for a switchover; retry shortly.\r\n";
+
+    assert_eq!(
+        request(address, &resp(&[&[b"SET", b"k", b"1"]])),
+        b"+OK\r\n"
+    );
+    assert_eq!(
+        request(address, &resp(&[&[b"RUVIO", b"FENCE", b"60000"]])),
+        b"+OK\r\n"
+    );
+    wait_until("writes are paused", || {
+        request(address, &resp(&[&[b"SET", b"k", b"2"]])) == paused
+    });
+    assert_eq!(request(address, &resp(&[&[b"GET", b"k"]])), b"$1\r\n1\r\n");
+
+    assert_eq!(
+        request(address, &resp(&[&[b"RUVIO", b"FENCE", b"0"]])),
+        b"+OK\r\n"
+    );
+    wait_until("writes resume after a lift", || {
+        request(address, &resp(&[&[b"SET", b"k", b"3"]])) == b"+OK\r\n"
+    });
+
+    assert_eq!(
+        request(address, &resp(&[&[b"RUVIO", b"FENCE", b"300"]])),
+        b"+OK\r\n"
+    );
+    wait_until("writes resume after expiry", || {
+        request(address, &resp(&[&[b"SET", b"k", b"4"]])) == b"+OK\r\n"
+    });
+
+    stop.request();
+    join_within(server, PATIENCE).unwrap();
+}
+
+/// A durable reply on a primary whose disk is slow does not sync on the shard thread: the
+/// other clients of the shard, and the coordinators' lease renewals, are answered meanwhile.
+#[test]
+fn a_durable_reply_does_not_hold_the_shard_behind_a_slow_sync() {
+    shard_answers_while_durable_writes_sync(
+        crate::DurabilityProfile::Everysec,
+        false,
+        Slow::Primary,
+    );
+}
+
+#[test]
+fn a_replica_syncs_for_a_durable_reply_off_the_shard_thread() {
+    shard_answers_while_durable_writes_sync(
+        crate::DurabilityProfile::Everysec,
+        false,
+        Slow::Replica,
+    );
+}
+
+#[test]
+fn a_durable_reply_leaves_its_sync_to_the_sync_worker() {
+    shard_answers_while_durable_writes_sync(crate::DurabilityProfile::Always, true, Slow::Primary);
+}
+
+#[test]
+fn a_replica_with_the_sync_worker_syncs_its_batches_off_the_shard_thread() {
+    shard_answers_while_durable_writes_sync(crate::DurabilityProfile::Always, true, Slow::Replica);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Slow {
+    Primary,
+    Replica,
+}
+
+/// Durable writes go to a primary whose replica follows, with every sync of the `slow`
+/// node delayed: none of them may run on that node's shard thread. Under `everysec` its
+/// replies do not wait for the disk either, so PINGs meanwhile must answer at once; under
+/// `always` every reply waits for the sync of the records before it, by design.
+fn shard_answers_while_durable_writes_sync(
+    profile: crate::DurabilityProfile,
+    worker: bool,
+    slow: Slow,
+) {
+    let primary_dir = tempfile::tempdir().unwrap();
+    let replica_dir = tempfile::tempdir().unwrap();
+    let ports = crate::test_ports::reserve();
+    let replication = ports.address_at(0);
+    let persistence = |directory: &std::path::Path| PersistenceConfig {
+        profile,
+        sync_worker_active: worker,
+        data_dir: directory.to_path_buf(),
+        ..PersistenceConfig::default()
+    };
+    let (primary_address, primary_stop, primary) = serve_with(|config| {
+        config.persistence = persistence(primary_dir.path());
+        config.replication = crate::config::ReplicationConfig {
+            role: crate::config::ReplicationRole::Primary,
+            listen: Some(replication),
+            ..Default::default()
+        };
+    });
+    let (replica_address, replica_stop, replica) = serve_with(|config| {
+        config.persistence = persistence(replica_dir.path());
+        config.replication = crate::config::ReplicationConfig {
+            role: crate::config::ReplicationRole::Replica,
+            primary: Some(replication),
+            ..Default::default()
+        };
+    });
+
+    wait_for_info(primary_address, "replication_replicas", |count| count == 1);
+    let (slow_dir, pinged) = match slow {
+        Slow::Primary => (primary_dir.path().to_path_buf(), primary_address),
+        Slow::Replica => (replica_dir.path().to_path_buf(), replica_address),
+    };
+    let delay = Duration::from_millis(1500);
+    crate::persistence::SLOW_SYNC_DIRS
+        .lock()
+        .unwrap()
+        .push(crate::persistence::SlowSyncDir::new(&slow_dir, delay));
+
+    // Other clients keep the disk busy, as in production: a sync is often running when a
+    // durable reply asks for its own.
+    let writes_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = {
+        let writes_done = Arc::clone(&writes_done);
+
+        thread::spawn(move || {
+            let mut n = 0u32;
+
+            while !writes_done.load(std::sync::atomic::Ordering::Acquire) {
+                let key = format!("plain{n}");
+
+                assert_eq!(
+                    request_within(
+                        primary_address,
+                        &resp(&[&[b"SET", key.as_bytes(), b"1"]]),
+                        Duration::from_secs(10),
+                    ),
+                    b"+OK\r\n"
+                );
+                n += 1;
+            }
+        })
+    };
+    let durable = thread::spawn(move || {
+        let mut replies = Vec::new();
+
+        for n in 0..3 {
+            let key = format!("durable{n}");
+
+            replies.push(request_within(
+                primary_address,
+                &resp(&[
+                    &[
+                        b"CLIENT",
+                        b"DURABILITY",
+                        b"REPLICAS",
+                        b"1",
+                        b"TIMEOUT",
+                        b"10000",
+                    ],
+                    &[b"SET", key.as_bytes(), b"1"],
+                ]),
+                Duration::from_secs(15),
+            ));
+        }
+        replies
+    });
+    let started = Instant::now();
+    let mut slowest = Duration::ZERO;
+
+    while !durable.is_finished() {
+        assert!(
+            started.elapsed() < PATIENCE,
+            "the durable writes never finished"
+        );
+        let asked = Instant::now();
+
+        assert_eq!(
+            request_within(pinged, &resp(&[&[b"PING"]]), Duration::from_secs(10)),
+            b"+PONG\r\n"
+        );
+        slowest = slowest.max(asked.elapsed());
+        // Paces the pings; nothing is asserted after it.
+        thread::sleep(Duration::from_millis(20));
+    }
+    writes_done.store(true, std::sync::atomic::Ordering::Release);
+    writer.join().unwrap();
+    let slow_syncs = {
+        let mut dirs = crate::persistence::SLOW_SYNC_DIRS.lock().unwrap();
+        let at = dirs.iter().position(|slow| slow.dir == slow_dir).unwrap();
+
+        dirs.swap_remove(at)
+    };
+
+    for reply in durable.join().unwrap() {
+        assert_eq!(reply, b"+OK\r\n+OK\r\n");
+    }
+    replica_stop.request();
+    join_within(replica, PATIENCE).unwrap();
+    primary_stop.request();
+    join_within(primary, PATIENCE).unwrap();
+    assert!(
+        slow_syncs.started > 0,
+        "no sync was delayed: {slow_syncs:?}"
+    );
+    assert_eq!(
+        slow_syncs.on_shard_thread, 0,
+        "the shard thread waited for the disk: {slow_syncs:?}"
+    );
+    if profile == crate::DurabilityProfile::Everysec {
+        assert!(
+            slowest < delay * 2 / 3,
+            "a PING waited {slowest:?} behind a sync"
+        );
+    }
+}
+
+#[test]
+fn a_durable_reply_behind_a_running_sync_gets_its_own_sync() {
+    let primary_dir = tempfile::tempdir().unwrap();
+    let replica_dir = tempfile::tempdir().unwrap();
+    let ports = crate::test_ports::reserve();
+    let replication = ports.address_at(0);
+    // No tick sync: a record the running sync missed is synced only if the reply asks again.
+    let persistence = |directory: &std::path::Path| PersistenceConfig {
+        profile: crate::DurabilityProfile::Everysec,
+        data_dir: directory.to_path_buf(),
+        sync_interval: Duration::from_secs(60),
+        ..PersistenceConfig::default()
+    };
+    let (primary_address, primary_stop, primary) = serve_with(|config| {
+        config.persistence = persistence(primary_dir.path());
+        config.replication = crate::config::ReplicationConfig {
+            role: crate::config::ReplicationRole::Primary,
+            listen: Some(replication),
+            ..Default::default()
+        };
+    });
+    let (_replica_address, replica_stop, replica) = serve_with(|config| {
+        config.persistence = persistence(replica_dir.path());
+        config.replication = crate::config::ReplicationConfig {
+            role: crate::config::ReplicationRole::Replica,
+            primary: Some(replication),
+            ..Default::default()
+        };
+    });
+
+    wait_for_info(primary_address, "replication_replicas", |count| count == 1);
+    let slow = Duration::from_millis(500);
+    crate::persistence::SLOW_SYNC_DIRS
+        .lock()
+        .unwrap()
+        .push(crate::persistence::SlowSyncDir::new(
+            primary_dir.path(),
+            slow,
+        ));
+    let durable_set = move |key: &'static [u8]| {
+        let asked = Instant::now();
+        let reply = request_within(
+            primary_address,
+            &resp(&[
+                &[
+                    b"CLIENT",
+                    b"DURABILITY",
+                    b"REPLICAS",
+                    b"1",
+                    b"TIMEOUT",
+                    b"10000",
+                ],
+                &[b"SET", key, b"1"],
+            ]),
+            Duration::from_secs(15),
+        );
+
+        (reply, asked.elapsed())
+    };
+
+    let first = thread::spawn(move || durable_set(b"first"));
+    let syncs_started = || {
+        crate::persistence::SLOW_SYNC_DIRS
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|slow| slow.dir == primary_dir.path())
+            .map_or(0, |slow| slow.started)
+    };
+    let deadline = Instant::now() + PATIENCE;
+
+    // The second write lands while the first one's sync runs.
+    while syncs_started() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the first durable write never started a sync"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    let (second, waited) = durable_set(b"second");
+    let (first, _) = first.join().unwrap();
+
+    crate::persistence::SLOW_SYNC_DIRS
+        .lock()
+        .unwrap()
+        .retain(|slow| slow.dir != primary_dir.path());
+    replica_stop.request();
+    join_within(replica, PATIENCE).unwrap();
+    primary_stop.request();
+    join_within(primary, PATIENCE).unwrap();
+
+    assert_eq!(first, b"+OK\r\n+OK\r\n");
+    assert_eq!(second, b"+OK\r\n+OK\r\n", "waited {waited:?}");
+    assert!(
+        waited < Duration::from_secs(5),
+        "the second durable write waited {waited:?}"
+    );
 }
 
 #[test]

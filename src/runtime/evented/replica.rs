@@ -371,6 +371,8 @@ pub(super) fn promote(state: &ShardState, shard_id: u32, force: bool) -> io::Res
     if state.role.get() != crate::config::ReplicationRole::Replica {
         return Ok(());
     }
+    // A switchover's write pause belongs to the primary it paused, not to a later promotion.
+    state.write_fence.set(None);
 
     // Dropping the reader joins its thread; frames it queued are applied before the fork.
     drop(state.replication.borrow_mut().take());
@@ -466,6 +468,7 @@ pub(super) fn demote(
     primary_name: Option<(String, u16)>,
     yields: bool,
 ) -> io::Result<()> {
+    state.write_fence.set(None);
     state.write_gate.set(crate::replication::WriteGate::Replica);
     // Grants were for this node as a primary; promoted again, it waits for new ones.
     state
@@ -542,7 +545,7 @@ pub(super) fn fence_if_replaced(state: &ShardState) {
     // for one tick when that reason clears.
     if matches!(
         state.write_gate.get(),
-        WriteGate::Open | WriteGate::NoReplicas | WriteGate::NoLease
+        WriteGate::Open | WriteGate::NoReplicas | WriteGate::NoLease | WriteGate::Paused
     ) && state.newer_epoch.load(Ordering::Acquire) > state.epoch.get()
     {
         warn!(
@@ -568,7 +571,7 @@ pub(super) fn gate_on_replicas(state: &ShardState) {
 
     if !matches!(
         gate,
-        WriteGate::Open | WriteGate::NoReplicas | WriteGate::NoLease
+        WriteGate::Open | WriteGate::NoReplicas | WriteGate::NoLease | WriteGate::Paused
     ) || role == ReplicationRole::Replica
     {
         return;
@@ -581,7 +584,17 @@ pub(super) fn gate_on_replicas(state: &ShardState) {
             live.replication.primary_lease,
         )
     });
-    let next = if lease
+    let paused = state.write_fence.get().is_some_and(|until| {
+        if Instant::now() < until {
+            true
+        } else {
+            state.write_fence.set(None);
+            false
+        }
+    });
+    let next = if paused && role == ReplicationRole::Primary {
+        WriteGate::Paused
+    } else if lease
         && !state
             .primary_lease
             .with(|leases| leases.holds(crate::primary_lease::now()))
@@ -598,6 +611,8 @@ pub(super) fn gate_on_replicas(state: &ShardState) {
 
     if next != gate {
         match next {
+            WriteGate::Paused => warn!("writes are paused for a switchover (RUVIO FENCE)"),
+            _ if gate == WriteGate::Paused => warn!("the write pause for a switchover ended"),
             WriteGate::NoLease => warn!(
                 "the primary lease from the coordinators is not running; refusing writes (primary-lease)"
             ),
@@ -964,14 +979,16 @@ fn drain_replicated_frames(state: &ShardState) {
         return;
     }
 
-    // A durable reply waits on the primary: make this batch durable now, not on the next
-    // `everysec` tick, so the acknowledgement goes out at once.
+    // A durable reply waits on the primary: start this batch's sync now, not on the next
+    // `everysec` tick, so the acknowledgement goes out once it is on disk. The sync runs
+    // off the shard thread (`request_sync`), which keeps answering its clients; the WAL
+    // tick asks again while the reply waits, for a batch that a running sync missed.
     if state.replica_link.ack_each()
         && let Err(error) = state
             .persistence
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .flush()
+            .request_sync()
     {
         warn!(%error, "replica log sync for a durable reply failed");
     }
@@ -986,8 +1003,88 @@ fn drain_replicated_frames(state: &ShardState) {
     }
 }
 
+/// The frames of one drain under `always`, logged as one WAL group with one sync, as the
+/// primary logs a client batch. Without it every frame paid its own fsync on the shard's
+/// thread: a replica then fell behind a primary that group-commits, and its clients waited
+/// behind the syncs. The replica acknowledges its durable cursor, which only the sync
+/// advances, so no acknowledgement covers a record before it is on disk.
+struct ReplicaGroup {
+    /// The log's last sequence when the group opened; `None` while no group is open.
+    start: Option<u64>,
+}
+
+impl ReplicaGroup {
+    /// Opens the group before a frame is logged, if the profile syncs every write.
+    fn open(&mut self, wal: &mut crate::persistence::WalSink) {
+        if self.start.is_none() && wal.profile() == crate::DurabilityProfile::Always {
+            wal.begin_group();
+            self.start = Some(wal.last_sequence());
+        }
+    }
+
+    /// Writes and syncs the group. Its frames are already in memory, as a primary's batch
+    /// is before its sync. With the sync worker the sync is handed to it and the shard
+    /// thread does not wait for the disk: the acknowledgement follows the durable cursor
+    /// the worker advances, and a failed worker sync fails the next group. When the sync fails the log cuts them and refuses every later
+    /// frame until restart (the link reports down), and no checkpoint covers a sequence
+    /// past the last good sync (`checkpoint_may_cover`): a restart replays the log and
+    /// resumes from the primary, which holds these records on disk. A failed write keeps
+    /// them staged until the log recovers, as for a primary.
+    /// Returns false when the group could not be written or synced.
+    fn close(&mut self, state: &ShardState) -> bool {
+        self.close_then(state, true)
+    }
+
+    /// `close`, returning only once the group is on disk, even with the sync worker: for a
+    /// record whose effect outlives the log, such as a slot moving.
+    fn close_on_disk(&mut self, state: &ShardState) -> bool {
+        self.close_then(state, false)
+    }
+
+    fn close_then(&mut self, state: &ShardState, soon: bool) -> bool {
+        let Some(start) = self.start.take() else {
+            return true;
+        };
+        let (result, totals) = {
+            let mut wal = state
+                .persistence
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let result = wal.end_group().and_then(|()| {
+                if soon {
+                    wal.sync_batch_soon(start)
+                } else {
+                    wal.sync_batch(start)
+                }
+            });
+
+            (result, wal.sync_totals())
+        };
+        {
+            let mut metrics = state.command_metrics.borrow_mut();
+
+            metrics.wal_sync_count = totals.0;
+            metrics.wal_sync_duration_nanos = u128::from(totals.1);
+        }
+        if let Err(error) = result {
+            warn!(%error, "replica could not log the primary's frames");
+            return false;
+        }
+
+        true
+    }
+}
+
 /// Takes at most `budget` deliveries and returns how many it took.
 fn drain_replicated_budget(state: &ShardState, budget: usize) -> usize {
+    let mut group = ReplicaGroup { start: None };
+    let taken = drain_replicated_into(state, budget, &mut group);
+
+    group.close(state);
+    taken
+}
+
+fn drain_replicated_into(state: &ShardState, budget: usize, group: &mut ReplicaGroup) -> usize {
     let mut taken = 0;
 
     while taken < budget {
@@ -1016,6 +1113,7 @@ fn drain_replicated_budget(state: &ShardState, budget: usize) -> usize {
                 catchup_through,
                 history,
             } => {
+                let _ = group.close(state);
                 if !install_replica_snapshot(
                     state,
                     &shard,
@@ -1042,6 +1140,7 @@ fn drain_replicated_budget(state: &ShardState, budget: usize) -> usize {
             }
 
             crate::replication::ReplicaDelivery::CaughtUp(sequence) => {
+                let _ = group.close(state);
                 let target = state.replica_catchup_through.get();
                 let applied = state
                     .persistence
@@ -1097,14 +1196,21 @@ fn drain_replicated_budget(state: &ShardState, budget: usize) -> usize {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
 
-            crate::replication::accept_replica_frame(
+            group.open(&mut wal);
+            let applied = crate::replication::accept_replica_frame(
                 &mut state.store.borrow_mut(),
                 &mut wal,
                 &state.checkpoints,
                 &state.published_config.persistence,
                 &frame,
                 limits,
-            )
+            );
+            // The record may reach the shared hot store below before its group syncs: a
+            // cluster round's hot partition then syncs it first (`sync_hot_records`).
+            if matches!(applied, Ok((0, _, _))) && state.hot_store.is_some() {
+                wal.note_hot_record();
+            }
+            applied
         };
 
         match applied {
@@ -1115,6 +1221,11 @@ fn drain_replicated_budget(state: &ShardState, budget: usize) -> usize {
                         | crate::OwnedMutation::SlotsGiven { .. }
                 ) =>
             {
+                // Slot ownership moves only once its record is on disk: a record whose sync
+                // failed was cut from the log, and the primary sends it again after a restart.
+                if !group.close_on_disk(state) {
+                    continue;
+                }
                 let sequence = state
                     .persistence
                     .lock()
@@ -1275,7 +1386,7 @@ pub(super) async fn wait_for_durable_replicas(
             })
             .collect();
 
-    wait_for_targets(state, &targets, replicas, timeout_ms, shutdown).await
+    wait_for_targets(state, &targets, replicas, timeout_ms, shutdown, &|| {}).await
 }
 
 /// The shards whose replicas a connection's writes wait for.
@@ -1307,13 +1418,14 @@ pub(super) fn durable_shards(state: &ShardState, forwarded_shards: u64) -> Vec<S
 }
 
 /// Waits until `replicas` replicas reached every target, or the timeout; returns how many
-/// replicas reached all of them.
+/// replicas reached all of them. `between_polls` runs after each wake, before the next check.
 pub(super) async fn wait_for_targets(
     state: &ShardState,
     targets: &[(Arc<crate::replication::DurableAcks>, u64)],
     replicas: u64,
     timeout_ms: u64,
     shutdown: &ShutdownToken,
+    between_polls: &dyn Fn(),
 ) -> u64 {
     let reached = || {
         targets
@@ -1345,5 +1457,42 @@ pub(super) async fn wait_for_targets(
             _ = state.durable_acks.notified() => {}
             _ = tokio::time::sleep(Duration::from_millis(20)) => {}
         }
+
+        between_polls();
+    }
+}
+
+/// `RUVIO FENCE ms`, sent by the coordinators for a planned switchover: every shard of a
+/// primary refuses writes (`NOREPLICAS`) until `ms` pass, or until `RUVIO FENCE 0`. It ends by
+/// itself, so a coordinator that dies half way leaves the primary taking writes again. Not
+/// persisted or replicated; a replica ignores it.
+pub(super) async fn fence_command(state: &ShardState, ms: u64) -> Response<'static> {
+    let change = SharedFence(if ms == 0 {
+        None
+    } else {
+        Some(Instant::now() + Duration::from_millis(ms))
+    });
+
+    change.apply_to(state);
+    if let Some(forwarding) = state.forwarding.as_ref() {
+        forwarding.apply_everywhere(Box::new(change)).await;
+    }
+
+    Response::Simple(b"OK")
+}
+
+struct SharedFence(Option<Instant>);
+
+impl SharedFence {
+    fn apply_to(&self, state: &ShardState) {
+        state.write_fence.set(self.0);
+        // At once, not on the next maintenance tick.
+        gate_on_replicas(state);
+    }
+}
+
+impl super::forward::ShardChange for SharedFence {
+    fn apply(&self, state: &ShardState) {
+        self.apply_to(state);
     }
 }

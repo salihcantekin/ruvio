@@ -587,6 +587,8 @@ pub(super) async fn handle_client(
         let mut flush_at = flush_threshold(0, output.maximum());
         let mut wal_group = OpenWalGroup::new(&state);
 
+        // Nothing of this batch ran yet.
+        wal_group.quiet = true;
         state.store.borrow().sample_time();
         let _time_sample = TimeSample { state: &state };
 
@@ -722,11 +724,20 @@ pub(super) async fn handle_client(
 
                     let mutates = hot_command_mutates_store(&command);
 
-                    if let Some(refusal) = state.write_gate.get().refusal()
-                        && mutates
-                    {
-                        write_response(&mut output, Response::Error(refusal))?;
-                        continue;
+                    if let Some(refusal) = state.write_gate.get().refusal() {
+                        if mutates {
+                            if !redirect_refused(&state, &mut output, hot_command_slot(&command))? {
+                                write_response(&mut output, Response::Error(refusal))?;
+                            }
+                            continue;
+                        }
+                        if !session.replica_reads
+                            && redirect_replica_read(&state, &mut output, || {
+                                hot_command_slot(&command)
+                            })?
+                        {
+                            continue;
+                        }
                     }
 
                     if state.hot_store.is_some()
@@ -741,6 +752,8 @@ pub(super) async fn handle_client(
                             session.tracking,
                         )?
                     {
+                        // Its reply can show a hot-key record: the batch's reply waits for it.
+                        wal_group.quiet = false;
                         continue;
                     }
 
@@ -763,11 +776,14 @@ pub(super) async fn handle_client(
                         bump_mutations(&state);
                     }
 
-                    if wal_group.uses_wal {
+                    // `PING` reveals nothing and writes nothing: it leaves the group as it is,
+                    // so a health check is answered while an `always` sync waits (`quiet`).
+                    if wal_group.uses_wal && !matches!(command, HotCommand::Ping(_)) {
                         if wal_group_eligible(WalGroupCommand::Hot(&command), &session) {
                             wal_group.begin();
                         } else {
                             wal_group.commit().await?;
+                            wal_group.quiet = false;
                         }
                     }
 
@@ -904,7 +920,12 @@ pub(super) async fn handle_client(
                                     consumed += frame_length;
                                     batch_commands += 1;
                                     session.mark_queue_error();
-                                    output.write_all(reply)?;
+                                    // A client that may not run the command (no login, or
+                                    // a denying ACL) gets that refusal, not this one.
+                                    match forward_refusal(&auth, None, &command) {
+                                        Some(refusal) => write_response(&mut output, refusal)?,
+                                        None => output.write_all(reply)?,
+                                    }
                                     continue;
                                 }
 
@@ -937,8 +958,10 @@ pub(super) async fn handle_client(
                                     waited = true;
                                     // Neither a plain command nor this shard's alone: it
                                     // may wait on another shard (see `MAX_PENDING_FORWARDS`).
+                                    // Nothing ran since this commit: the batch stays quiet,
+                                    // and the command decides below whether it still is.
                                     if !wal_group.always {
-                                        wal_group.commit().await?;
+                                        wal_group.commit_keeping_quiet().await?;
                                     }
                                     settle(
                                         &state,
@@ -962,7 +985,7 @@ pub(super) async fn handle_client(
                                         let mut counted = CommandRateLimiter::new(0);
                                         let _timing = forwarded_timing(&state, &command);
 
-                                        wal_group.commit().await?;
+                                        wal_group.commit_before(&command).await?;
                                         dispatch_command(
                                             &state,
                                             &mut local,
@@ -1067,7 +1090,7 @@ pub(super) async fn handle_client(
                                     wal_group.begin();
                                 } else {
                                     waited = true;
-                                    wal_group.commit().await?;
+                                    wal_group.commit_before(&command).await?;
                                 }
                             }
                             // A command that waited above may find its slot taken over by
@@ -1331,7 +1354,12 @@ pub(super) async fn handle_client(
 
         // The local group goes to the sync worker before waiting for the owners of forwarded
         // commands, so the two durability waits overlap instead of running one after the other.
-        let durability = wal_group.commit_deferred().await?;
+        let durability = match wal_group.commit_deferred().await {
+            Ok(durability) => durability,
+            Err(error) => {
+                return fail_unconfirmed(&mut stream, &mut output, error, timeouts.write).await;
+            }
+        };
 
         settle(
             &state,
@@ -1344,8 +1372,10 @@ pub(super) async fn handle_client(
         )
         .await?;
 
-        if let Some(durability) = durability {
-            durability.wait(&state).await?;
+        if let Some(durability) = durability
+            && let Err(error) = durability.wait(&state).await
+        {
+            return fail_unconfirmed(&mut stream, &mut output, error, timeouts.write).await;
         }
 
         if session.durability.is_some() {
@@ -1398,6 +1428,34 @@ pub(super) fn flush_threshold(unsent: usize, maximum: usize) -> usize {
     PIPELINE_FLUSH_BYTES
         .max(unsent.saturating_mul(2))
         .min(maximum / 2)
+}
+
+/// The reply to a batch whose log write or sync failed or timed out: its writes are applied in
+/// memory and may or may not be on disk, so none of its replies is true. The held replies are
+/// dropped for this one error and the connection ends, as the client cannot tell which
+/// of its commands the error answers.
+pub(super) const UNCONFIRMED_WRITE_ERROR: &[u8] =
+    b"-ERR persistence did not confirm this write: its outcome is unknown, it may be applied\r\n";
+
+#[cold]
+async fn fail_unconfirmed(
+    stream: &mut ClientStream,
+    output: &mut BoundedOutput,
+    error: io::Error,
+    write_timeout: Duration,
+) -> io::Result<()> {
+    // Part of an earlier reply may already be on the wire with its rest at the front of
+    // `output`: an error written after it would be read as that reply's payload, so the
+    // connection just closes, as it did before the error existed.
+    let cut = output.front_cut();
+
+    output.clear();
+
+    if !cut {
+        let _ = write_timed(stream, UNCONFIRMED_WRITE_ERROR, write_timeout).await;
+    }
+
+    Err(error)
 }
 
 /// Answers a frame that cannot be parsed, ending the connection. The batch's group is
@@ -1575,9 +1633,11 @@ fn plain_command(command: &Command<'_>) -> bool {
                 | Command::MoveSlots(_)
                 | Command::Topology(_)
                 | Command::PrimaryLease(_)
+                | Command::Fence(_)
                 | Command::Migrate(_)
                 | Command::Role
                 | Command::Bgsave
+                | Command::Shutdown(_)
                 | Command::ChangesSubscribe(_)
                 | Command::Multi
                 | Command::Exec
@@ -1740,6 +1800,72 @@ pub(super) async fn dispatch_command<'s>(
     result
 }
 
+/// A write this replica refused, sent to the primary that takes it with `-MOVED` when the node
+/// is part of a multi-node cluster (see [`crate::runtime::cluster::redirect_refused_write`]); `false`
+/// leaves the refusal to the caller. Called only after a write was refused, so a node that
+/// takes writes never gets here.
+fn redirect_refused(
+    state: &ShardState,
+    output: &mut impl Write,
+    slot: Option<u16>,
+) -> io::Result<bool> {
+    let Some(slot) = slot else {
+        return Ok(false);
+    };
+    if state.write_gate.get() != crate::replication::WriteGate::Replica {
+        return Ok(false);
+    }
+    let Some(topology) = state
+        .forwarding
+        .as_ref()
+        .and_then(|forwarding| forwarding.fabric.topology())
+    else {
+        return Ok(false);
+    };
+
+    crate::runtime::cluster::redirect_refused_write(
+        output,
+        state.cluster_view(),
+        Some(topology),
+        &state.shard_peers(),
+        slot,
+    )
+}
+
+/// A keyed command on a replica of a multi-node cluster from a connection that did not send
+/// `READONLY`: answered with `-MOVED` to the primary of its slot, so a cluster client that
+/// only reads moves to the new primary after a failover instead of reading a demoted one.
+/// `false` (the command runs here) on a primary, a standalone or single-node replica, a
+/// command without a key, or when no primary can be named. `slot` is computed only on such
+/// a replica.
+fn redirect_replica_read(
+    state: &ShardState,
+    output: &mut impl Write,
+    slot: impl FnOnce() -> Option<u16>,
+) -> io::Result<bool> {
+    if state.write_gate.get() != crate::replication::WriteGate::Replica {
+        return Ok(false);
+    }
+    let Some(topology) = state
+        .forwarding
+        .as_ref()
+        .and_then(|forwarding| forwarding.fabric.topology())
+    else {
+        return Ok(false);
+    };
+    let Some(slot) = slot() else {
+        return Ok(false);
+    };
+
+    crate::runtime::cluster::redirect_refused_write(
+        output,
+        state.cluster_view(),
+        Some(topology),
+        &state.shard_peers(),
+        slot,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_inner<'s>(
     state: &'s Rc<ShardState>,
@@ -1771,6 +1897,13 @@ async fn dispatch_inner<'s>(
         &command,
     ) {
         SessionAction::Reply(response) => {
+            if matches!(response, Response::Error(line) if line == crate::replication::READONLY_LINE)
+                && !session.is_multi()
+                && redirect_refused(state, output, command_slot(&command).ok().flatten())?
+            {
+                return Ok(());
+            }
+
             if matches!(command, Command::ClientTracking(false))
                 && matches!(response, Response::Simple(b"OK"))
             {
@@ -1820,6 +1953,15 @@ async fn dispatch_inner<'s>(
                 return Ok(());
             }
         }
+    }
+
+    // A replica of a multi-node cluster sends a keyed command to its primary unless the
+    // connection asked for replica reads (`READONLY`), as Redis Cluster does.
+    if !session.replica_reads
+        && !session.is_multi()
+        && redirect_replica_read(state, output, || command_slot(&command).ok().flatten())?
+    {
+        return Ok(());
     }
 
     // A hot key lives in the shared hot store, outside the shard's transaction and its undo
@@ -1889,6 +2031,9 @@ async fn dispatch_inner<'s>(
             }
 
             Command::ReadOnly | Command::ReadWrite => {
+                if state.cluster_view().is_some() {
+                    session.replica_reads = matches!(command, Command::ReadOnly);
+                }
                 write_read_mode(output, state.cluster_view())?;
 
                 return Ok(());
@@ -1932,6 +2077,12 @@ async fn dispatch_inner<'s>(
                 return Ok(());
             }
 
+            Command::Fence(ms) => {
+                write_response(output, super::replica::fence_command(state, *ms).await)?;
+
+                return Ok(());
+            }
+
             Command::PrimaryLease(grant) => {
                 write_response(
                     output,
@@ -1964,6 +2115,15 @@ async fn dispatch_inner<'s>(
 
             Command::Role => {
                 write_response(output, super::replica::role_response(state))?;
+
+                return Ok(());
+            }
+
+            Command::Shutdown(mode) => {
+                let response =
+                    shutdown_response(*mode, state.published_config.persistence.profile, shutdown);
+
+                write_response(output, response)?;
 
                 return Ok(());
             }
@@ -3097,4 +3257,35 @@ fn script_limits(state: &ShardState) -> crate::config::ScriptLimits {
         .with(|leases| leases.remaining(crate::primary_lease::now()));
 
     crate::primary_lease::limit_script_time(limits, left)
+}
+
+/// `SHUTDOWN [SAVE|NOSAVE]`: asks every shard to stop the way `SIGTERM` does (drain, final
+/// log flush, final checkpoint). Under durability `memory` nothing is saved, so the data
+/// would be lost: it needs `NOSAVE`. Under a saving profile the stop always saves, so
+/// `NOSAVE` is refused instead of being ignored.
+fn shutdown_response(
+    mode: crate::protocol::ShutdownMode,
+    profile: crate::DurabilityProfile,
+    shutdown: &ShutdownToken,
+) -> Response<'static> {
+    use crate::protocol::ShutdownMode;
+
+    let saves = profile != crate::DurabilityProfile::Memory;
+
+    match (mode, saves) {
+        (ShutdownMode::NoSave, true) => Response::Error(
+            b"ERR SHUTDOWN NOSAVE is for durability memory; this server saves when it stops",
+        ),
+        (ShutdownMode::Save, false) => {
+            Response::Error(b"ERR SHUTDOWN SAVE needs a durability profile that saves")
+        }
+        (ShutdownMode::Default, false) => Response::Error(
+            b"ERR durability is memory: every key is lost when the server stops; use SHUTDOWN NOSAVE to confirm",
+        ),
+        _ => {
+            shutdown.request();
+
+            Response::Simple(b"OK")
+        }
+    }
 }

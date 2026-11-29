@@ -2,9 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { families, findTasks } from "../src/catalog.js";
-import { scanOwners, scanSelected, parseInfo, metric, totalMetric, bytes, execute } from "../src/operator.js";
+import { scanOwners, scanSelected, metric, bytes, execute, currentDatabase, setDatabase, onDatabase } from "../src/operator.js";
+import { parseInfoText, sum } from "../src/monitor.js";
 import { present } from "../src/value.js";
-import { api } from "../src/api.js";
+import { api, generateUuid } from "../src/api.js";
 
 const bulk = (text) => ({ kind: "bulk", text });
 const array = (...items) => ({ kind: "array", items });
@@ -98,15 +99,15 @@ test("selected-owner scans keep node-local continuation and deduplicate keys", a
 });
 
 test("metrics use charged memory, preserve zero, and do not fabricate incomplete totals", () => {
-  const info = parseInfo(bulk("# Memory\r\ncharged_memory_bytes:1024\r\n# Keyspace\r\nkeys:0\r\n"));
+  const info = parseInfoText("# Memory\r\ncharged_memory_bytes:1024\r\n# Keyspace\r\nkeys:0\r\n");
   assert.equal(metric(info, "keys"), 0);
   assert.equal(metric(info, "total_commands_processed"), null);
-  assert.equal(totalMetric([{ info }, { info: { keys: "4" } }], "keys"), 4);
-  assert.equal(totalMetric([{ info }, { info: null }], "keys"), null);
-  assert.equal(totalMetric([], "keys"), null);
+  assert.equal(sum([{ info }, { info: { keys: "4" } }], "keys"), 4);
+  assert.equal(sum([{ info }, { info: null }], "keys"), null);
+  assert.equal(sum([], "keys"), null);
   assert.equal(metric({ keys: "bad" }, "keys"), null);
   assert.equal(bytes(metric(info, "charged_memory_bytes")), "1.0 KiB");
-  assert.throws(() => parseInfo(bulk("")), /no metrics/);
+  assert.equal(parseInfoText(""), null);
 });
 
 test("change-feed notes are not mislabelled as SCAN keys", () => {
@@ -187,4 +188,59 @@ test("JSON helpers address only what the server can address", async () => {
   assert.equal(documentOf("GET", bulk('{"a":1}')), null);
   assert.equal(present("JSON.GET", bulk('[1,2]')).type, "json");
   assert.equal(present("JSON.GET", bulk('"text"')).type, "scalar");
+});
+
+test("generateUuid falls back gracefully in non-secure HTTP contexts", () => {
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+  // 1. Native crypto.randomUUID (secure context)
+  const standard = generateUuid();
+  assert.match(standard, uuidRegex);
+  assert.equal(standard.length, 36);
+
+  const origRandomUuid = crypto.randomUUID;
+  const origGetRandomValues = crypto.getRandomValues;
+
+  try {
+    // 2. Fallback to crypto.getRandomValues (non-secure context in modern browsers)
+    delete crypto.randomUUID;
+    const getRandomValuesUuid = generateUuid();
+    assert.match(getRandomValuesUuid, uuidRegex);
+    assert.equal(getRandomValuesUuid.length, 36);
+
+    // 3. Fallback to Math.random (no Web Crypto available)
+    delete crypto.getRandomValues;
+    const mathRandomUuid = generateUuid();
+    assert.match(mathRandomUuid, uuidRegex);
+    assert.equal(mathRandomUuid.length, 36);
+  } finally {
+    crypto.randomUUID = origRandomUuid;
+    crypto.getRandomValues = origGetRandomValues;
+  }
+});
+
+test("database tracker maintains current database and notifies listeners", async (t) => {
+  setDatabase(0);
+  assert.equal(currentDatabase(), 0);
+
+  const observed = [];
+  const unsub = onDatabase((db) => observed.push(db));
+
+  setDatabase(3);
+  assert.equal(currentDatabase(), 3);
+  assert.deepEqual(observed, [3]);
+
+  // execute command with returned database updates the current database
+  const mock = t.mock.method(globalThis, "fetch", async () =>
+    new Response(JSON.stringify({ ok: true, value: { kind: "simple", text: "OK" }, database: 7 }))
+  );
+  await execute(["SELECT", "7"]);
+  assert.equal(currentDatabase(), 7);
+  assert.deepEqual(observed, [3, 7]);
+
+  unsub();
+  setDatabase(0);
+  assert.equal(currentDatabase(), 0);
+  // Unsubscribed listener did not get the 0 notification
+  assert.deepEqual(observed, [3, 7]);
 });

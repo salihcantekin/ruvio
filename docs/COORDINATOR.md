@@ -357,6 +357,10 @@ members = [
 ruvio coordinator --config coordinator.toml
 ```
 
+`ruvio coordinator --config coordinator.toml --check` reads and checks the file the same way, then
+exits without starting. For a multi-node cluster it also prints the map every data node must start
+with as its `cluster_topology` file (see [A multi-node cluster](#a-multi-node-cluster)).
+
 The coordinator is part of the `ruvio` binary in every release (Linux, macOS, Windows) and in the Docker
 image; there is nothing extra to download. For a binary install,
 [deploy/coordinator.toml](../deploy/coordinator.toml) is a starting config and
@@ -453,8 +457,8 @@ members = [ { address = "b1:6379", replication = "b1:26379" }, { address = "b2:6
 
 Either every group has `shards` or none does, every slot belongs to one group, and a group may
 have no slots yet (`slots = []`). Start every data node
-with a `cluster_topology` file holding the same groups and slots (version 1, each group named by its
-first member) and its own `cluster_group`. Once every group has an agreed primary the coordinators send
+with a `cluster_topology` file holding the same groups and slots (version 1, each group named as in
+`coordinator.toml`) and its own `cluster_group`. Once every group has an agreed primary the coordinators send
 each member the map with `RUVIO TOPOLOGY SET`, each group named by its agreed primary; its version is 1
 plus the sum of the groups' epochs plus the ranges moved between groups, so every failover and every move
 raises it. A node keeps the newest map it received
@@ -590,6 +594,30 @@ Without `join = true` a new coordinator would propose `peers` as a membership of
 waits to be added. A coordinator that starts with `peers` different from the record logs a warning and
 uses the record.
 
+## Planned switchover
+
+`COORDINATOR SWITCHOVER group [TO host:port]` on the leader (after `AUTH secret`) hands a working
+primary to one of its replicas without losing an acknowledged write. `TO` names the replica by its
+client address; without it the coordinator takes the replica holding the most history.
+
+1. The old primary is told to refuse writes (`RUVIO FENCE`, see [COMPATIBILITY.md](COMPATIBILITY.md)):
+   they get `-NOREPLICAS Writes are paused for a switchover; retry shortly.` on every shard. Reads and replication go on.
+2. The coordinator waits until the chosen replica's `wal_durable_sequence` has reached the old
+   primary's `wal_last_sequence` on every shard, for up to 10 seconds.
+3. The change is recorded exactly as a failover records it (epoch plus one, the same committed
+   records rule), the replica is promoted, and the old primary and the other replicas are pointed at it.
+
+If the wait runs out, the leader loses its place, or the record is not made, the pause is lifted
+and the group stays as it was, except when the record may have been made but its outcome is unknown: the old
+primary then stays paused, because a later leader may still promote the replica. The pause ends by itself
+(20 seconds after it began, 60 seconds once the replica has caught up), and the old primary is pointed at the
+new one at once, so a coordinator that dies half way leaves the old primary taking writes again after that time. Refused when the
+primary does not answer as a primary (use `FAILOVER group FORCE` for a dead one), when the named
+member is not a complete replica of it, and while `primary_lease_ms` is on (not supported yet).
+It replaces steps 1, 2 and 4 of Way A below. Verified: a live test of three nodes and three
+coordinators with a client writing during the switch; behaviour with `primary-lease`, with several
+shards and across two versions, and the length of the write pause on real hardware: not measured.
+
 ## Upgrading
 
 Upgrade the coordinators first, then the data nodes group by group. Clients need no change for
@@ -630,6 +658,10 @@ Each data node's own files are read by the newer release as in a single-server u
 
 Two ways, per group. Neither loses an acknowledged write.
 
+`ruvio-ctl rolling-restart` (see *A group of nodes* in [RECOVERY.md](RECOVERY.md#a-group-of-nodes)) does a restart of every node of a group with `COORDINATOR SWITCHOVER`, one node at a time; the two ways below are for an upgrade to a binary the group cannot follow across (a changed replication handshake).
+
+`ruvio-ctl restart --yes` stops one node cleanly and waits for it to answer again (see *Restart* in [RECOVERY.md](RECOVERY.md#restart)); use it for a replica, and for a primary only through Way A so writes pause once.
+
 **Way A: switch over to an upgraded replica.** Reads go on throughout. Writes pause from step 1
 until the promoted replica takes them: the replicas' restarts, then about `down_after_ms` plus one
 `ping_interval_ms` after step 4.
@@ -669,7 +701,7 @@ Checked with one binary (3 data nodes, 3 coordinators as local processes, `ping_
 the promoted replica took writes 1.2 seconds after the primary stopped (2.1 seconds of paused writes in
 all, the replica restarts included), and the old primary came back as a replica holding every write,
 without the runtime `min-replicas-to-write`. Not run with `primary-lease yes`, nor with two different
-releases side by side, so the refused handshake itself was not part of the run. Way B was not run.
+releases side by side, so the refused handshake itself was not part of the run. Way B was not run. A later run with two releases side by side (the previous `main` and this one) is recorded in [the upgrade and rollback evidence](evidence/2026-11-27-upgrade-rollback.md): `COORDINATOR SWITCHOVER` is refused while the primary is still of the older release, because it lacks `RUVIO FENCE`.
 
 ## Limits of this version
 

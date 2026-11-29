@@ -13,6 +13,7 @@
 
 - A default process listens on `127.0.0.1:6379`. Quick start with Docker: `docker run --rm -p 6379:6379 -e RUVIO_REQUIREPASS=change-me -v ruvio-data:/data salihcantekin/ruvio:linux`. The image needs `RUVIO_REQUIREPASS` (or an ACL password) because its port is not loopback.
 - Durability is chosen at startup: `memory` (the default), `snapshot`, `everysec` or `always`. Persistence needs `RUVIO_DURABILITY` and a data directory (`RUVIO_DATA_DIR`, `/data` in the image).
+- `ruvio --check-config` validates a configuration without starting the server.
 - Each key is owned by one shard. Commands with several keys need the keys in the same hash slot (use a `{tag}` in the key names).
 - Replication, a cluster of 16384 slots, and automatic failover with `ruvio coordinator` are built in.
 - Store money and balances as integers in the smallest unit (`INCRBY`, `TAKE`, `TRANSFER`), not with `INCRBYFLOAT`.

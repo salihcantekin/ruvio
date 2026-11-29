@@ -952,6 +952,7 @@ const ACL_SUBCOMMANDS: &[&str] = &[
     "config|rewrite",
     "config|set",
     "ruvio|bigkeys",
+    "ruvio|fence",
     "ruvio|hotkeys",
     "ruvio|lease",
     "ruvio|migrate",
@@ -1007,6 +1008,7 @@ const SUBCOMMAND_CATEGORIES: &[(&str, &[&str])] = &[
     ("ruvio|migrate", &["admin", "slow", "dangerous"]),
     ("ruvio|moveslots", &["admin", "slow", "dangerous"]),
     ("ruvio|topology", &["admin", "slow", "dangerous"]),
+    ("ruvio|fence", &["admin", "slow", "dangerous"]),
     ("ruvio|lease", &["admin", "slow", "dangerous"]),
 ];
 
@@ -1039,6 +1041,9 @@ fn exposes_any_key_name(command: &Command<'_>) -> bool {
         | Command::FlushAll
         | Command::SwapDb(_, _) => true,
         Command::Changes(_) | Command::ChangesSubscribe(_) => true,
+        // An index runs over every key of its PREFIX (empty means every key), and FIND
+        // answers with the key names it matched, so these are keyspace-wide like KEYS.
+        Command::JsonIndex { .. } => true,
         Command::Ruvio(Some(word)) => {
             word.eq_ignore_ascii_case(b"hotkeys") || word.eq_ignore_ascii_case(b"bigkeys")
         }
@@ -1124,11 +1129,13 @@ pub fn command_acl_name(command: &Command<'_>) -> &'static str {
         Command::MoveSlots(_) => "ruvio|moveslots",
         Command::Topology(_) => "ruvio|topology",
         Command::PrimaryLease(_) => "ruvio|lease",
+        Command::Fence(_) => "ruvio|fence",
         Command::Migrate(_) => "ruvio|migrate",
         Command::Role => "role",
         Command::Info(_) => "info",
         Command::Save => "save",
         Command::Bgsave => "bgsave",
+        Command::Shutdown(_) => "shutdown",
         Command::Get(_) => "get",
         Command::Set(_, _, _) => "set",
         Command::Increment(_, _) | Command::IncrementCapped { .. } => "incr",
@@ -1617,6 +1624,18 @@ mod tests {
             Command::SwapDb(0, 1),
             Command::Ruvio(Some(Cow::Borrowed(b"hotkeys"))),
             Command::Ruvio(Some(Cow::Borrowed(b"BIGKEYS"))),
+            Command::JsonIndex {
+                op: crate::protocol::JsonIndexKind::Find,
+                args: Vec::new(),
+            },
+            Command::JsonIndex {
+                op: crate::protocol::JsonIndexKind::Create,
+                args: Vec::new(),
+            },
+            Command::JsonIndex {
+                op: crate::protocol::JsonIndexKind::List,
+                args: Vec::new(),
+            },
             Command::Subscribe(vec![Cow::Borrowed(b"__keyspace@0__:secret")]),
             Command::Subscribe(vec![
                 Cow::Borrowed(b"news"),
@@ -1759,6 +1778,21 @@ mod tests {
         let reader = AclUser::parse("reader", "on nopass ~* +@read").unwrap();
         assert!(reader.rules.authorize(&set).is_err());
         assert!(reader.rules.authorize(&Command::ConfigRewrite).is_err());
+    }
+
+    /// `GEORADIUS ... STORE dest` writes `dest`, so the command is `@write` like in Redis;
+    /// a read-only user keeps `GEOSEARCH`, which cannot write.
+    #[test]
+    fn georadius_is_not_in_the_read_category() {
+        let read = commands_in_category("read");
+
+        assert!(!read.contains(&"georadius"));
+        assert!(!read.contains(&"georadiusbymember"));
+        assert!(read.contains(&"geosearch"));
+
+        let write = commands_in_category("write");
+
+        assert!(write.contains(&"georadius"));
     }
 
     /// A rule on a subcommand no command maps to is refused: it could never match, and each

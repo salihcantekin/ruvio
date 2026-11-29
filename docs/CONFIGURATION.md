@@ -29,7 +29,7 @@ shutdown_grace_ms = 30000
 
 [protocol]
 max_arguments = 1048576
-max_key_bytes = 1048576
+max_key_bytes = 1048576      # the index stores at most 4084 bytes per key whatever this says
 max_value_bytes = 16777216
 max_command_bytes = 67108864
 max_pipeline_commands = 1024
@@ -116,6 +116,31 @@ with `--shards 3` never changes what the next process reads. The file is not
 watched: an edit applies only on the next start.
 Shard count, bind address, and durability cannot change under a live process;
 the settings listed under *Changing settings at runtime* can.
+
+## Checking settings before a start
+
+`ruvio` with `--check-config` merges the file, the environment and the flags exactly as a start
+does, runs every check a start runs before it opens a listener (value ranges, the
+relationships between settings, TLS files, the `cluster_topology` map against
+`cluster_group` and `shards`), prints one line and exits: 0 when the settings start,
+1 with the reason when they do not. It opens no port and writes no config file; with a
+durability other than `memory` it creates the data directory when it is missing and
+checks that it is writable, as a start does. Without `--config` and with no file found it
+checks the built-in defaults.
+
+```bash
+RUVIO_SHARDS=4 RUVIO_DURABILITY=everysec ruvio --check-config
+# config ok: 4 shard(s) on 127.0.0.1:6379, durability everysec (no file: built-in defaults)
+docker run --rm -e RUVIO_REQUIREPASS=change-me salihcantekin/ruvio --check-config
+```
+
+`ruvio coordinator --config coordinator.toml --check` does the same for a coordinator
+file (see [COORDINATOR.md](COORDINATOR.md#setting-it-up)).
+
+`ruvio` with `--print-config-schema` prints every setting as JSON: its environment variable, file
+key, flag, `CONFIG SET` name (`null` when it changes only with a restart), type, allowed
+values and the value the default file holds (`null` when that file leaves it unset). The
+setup wizard on [ruviodb.com](https://ruviodb.com/get-started/wizard/) is built from it.
 
 ## Changing settings at runtime
 
@@ -331,12 +356,27 @@ cap cannot exceed `max_global`.
 WAL-backed profiles exclusively lock `<data_dir>/LOCK` before opening a
 listener. `everysec` acknowledges after the bytes are written to the kernel and
 runs `fdatasync` in the background every `sync_interval_ms` (default 1000).
+Each shard's WAL writer thread does the writing, so a disk that stops answering
+for a few seconds holds the replies of writes (and of reads that could see
+them), not the shard: `PING`, `ROLE` and `INFO` are still answered. The writer
+queues up to 64 MiB and then the shard waits for it. `SAVE`, a checkpoint,
+shutdown and recovery after a failed write wait for the writer. Shutdown has no time
+limit of its own on a stalled disk: the final log flush and the final checkpoint wait until the
+disk answers, so a supervisor's stop timeout is what ends it (the log keeps every acknowledged
+write under a WAL profile).
 That interval is the loss window: `60000` is about one minute, `500` is twice
 a second. There is no separate `everyminute` profile; the contract stays
 `everysec` and the number is the user's. Stalls can make the window longer.
 `always` ignores `sync_interval_ms` and `fdatasync`s a client batch before the
 replies are sent. A persistence write or sync failure puts that shard into a
-visible error state and further mutations return `MISCONF`. After a failed
+visible error state and further mutations return `MISCONF`. The batch whose
+write or sync failed, or was not confirmed in time, gets one error, `ERR
+persistence did not confirm this write: its outcome is unknown, it may be
+applied`, and its connection is closed: the write is applied in memory and may
+or may not be on disk, so a client must not retry it blindly (an `INCR`
+retried could count twice). A connection that has part of an earlier reply on
+the wire, or whose batch failed in the middle of a large pipeline, is closed
+without the error. After a failed
 write (for example a full disk) the shard resumes by itself once the disk
 accepts writes again. After a failed `fdatasync` it does not: the kernel may
 have dropped the unsynced pages and report a later sync as clean, so mutations
@@ -348,6 +388,15 @@ script's writes whose record is larger than `wal_segment_bytes` is refused with
 `ERR write batch exceeds wal_segment_bytes`. Nothing of it is applied or logged,
 the shard stays healthy (this is not a `MISCONF` state), and the refusal is
 logged at most once a minute. Raise `wal_segment_bytes` or split the write.
+
+A checkpoint deletes the segments it covers. It also closes the open segment once that
+holds an eighth of `wal_segment_bytes` (32 MiB by default), so under steady writes each
+shard's WAL stays near what was written since the last checkpoint or two, and does not
+grow to `wal_segment_bytes` before anything is deleted. The newest eighth of a segment's
+worth of log is always kept, so a replica that reconnects after a moment, or a change-stream
+reader a little behind, resumes from the WAL instead of starting over. Segments a connected
+replica has not received yet, or that the change stream keeps (`cdc_retain_bytes`), stay
+longer.
 
 `wal_segment_bytes` can be lowered between restarts: older, longer segments are still
 read (with a warning) and new records go to segments of the new size. `ruvio-ctl` reads

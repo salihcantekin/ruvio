@@ -51,7 +51,10 @@ the log as it is and lets startup replay what reached the disk.
 Under `always`, scripts (`EVAL`, `EVALSHA`, `FCALL`) and `MULTI`/`EXEC` share a
 connection's batch sync and behave like plain writes in it (except when one port
 forwards commands between shards: there each one is synced on its own). When that sync
-fails, their client is cut off without a reply and the shard refuses writes
+fails, their client gets one `ERR persistence did not confirm this write: its outcome
+is unknown, it may be applied` and is cut off (without it when part of an earlier reply
+is on the wire, or when the batch failed in the middle of a large pipeline), and the
+shard refuses writes
 until a restart, but what the script or transaction changed stays visible to
 readers in memory until then, like any write of the refused batch. A failed
 write of their record (not a failed sync) is different: it is refused before
@@ -203,6 +206,67 @@ Do not restore into a directory owned by a running server. After restore, start
 `ruvio` with the same durability profile and shard count that produced the
 backup. The server acquires `LOCK` and runs the conservative startup recovery
 path.
+
+## Restart
+
+A restart that loses no acknowledged write is a stop through `SIGTERM` or `SHUTDOWN` (the server drains its
+clients for `RUVIO_SHUTDOWN_GRACE_MS`, flushes its log and writes a final checkpoint), followed by a start of
+the same data directory. A kill or a crash is not that. What a stop costs depends on the durability profile:
+
+| Profile | `SIGTERM` or `SHUTDOWN` | Kill or crash |
+| --- | --- | --- |
+| `memory` | **Every key is lost.** Nothing is saved | Every key is lost |
+| `snapshot` | Final checkpoint written | Writes after the last `SAVE` are lost |
+| `everysec` | Log flushed, final checkpoint written | Up to one sync window |
+| `always` | Nothing is lost | Nothing acknowledged is lost |
+
+Restarting does not shrink memory that holds live data: the data is loaded again. It helps with memory the
+allocator kept after keys were deleted or shrunk; compare `INFO` memory before and after to see which case it is.
+
+`SHUTDOWN` refuses under `memory` unless it is `SHUTDOWN NOSAVE`, so a restart from a script cannot drop the
+data by accident. `ruvio-ctl restart` does the whole round trip for one node:
+
+```bash
+ruvio-ctl restart --address 127.0.0.1:6379            # prints what a stop costs, stops nothing
+ruvio-ctl restart --address 127.0.0.1:6379 --yes      # SHUTDOWN, then waits until PING answers again
+ruvio-ctl restart --yes --allow-data-loss             # needed as well under durability memory
+```
+
+It reads the profile with `CONFIG GET durability`, prints the line above that matches it, and exits with an
+error when the server does not answer again within `--wait-secs` (default 120). `RUVIO_PASSWORD` (and
+`RUVIO_USER`) sign it in. The process does not start itself again: run it under a supervisor that restarts it
+after a clean exit (`Restart=always` in [deploy/ruvio.service](../deploy/ruvio.service), `restart: unless-stopped`
+in the compose files, a Kubernetes pod). A single node is down from the stop until recovery ends (see
+*Recovery-Time Objective*). In a group run by `ruvio coordinator`, restart it with `ruvio-ctl rolling-restart`
+(below) so writes pause only for a switchover.
+
+### A group of nodes
+
+```bash
+export RUVIO_COORDINATOR_SECRET=...                    # the coordinators' secret
+ruvio-ctl rolling-restart --coordinator c1:26379,c2:26379,c3:26379 --group main          # prints the plan, stops nothing
+ruvio-ctl rolling-restart --coordinator c1:26379,c2:26379,c3:26379 --group main --yes
+```
+
+For each group (every group when `--group` is left out, one after the other) it restarts the replicas one at a
+time, each until `ROLE` says it follows its primary again, then runs `COORDINATOR SWITCHOVER` (see
+[COORDINATOR.md](COORDINATOR.md#planned-switchover); writes pause briefly), then restarts the old primary the
+same way. Never more than one node is down. It stops at the first step that fails and says what it did; started
+again, `--skip host:port` leaves out a node an earlier run already restarted. It refuses a group without a replica,
+or with a member the coordinators see as down. The restart of each node is `ruvio-ctl restart`, so a node under
+durability `memory` is refused. The nodes need a supervisor that starts them again, and one that starts them as
+replicas of the current primary: a restarted old primary whose configuration still says primary takes writes
+until the coordinators make it follow (they do on the next ping), and those writes are lost.
+Clients that follow the coordinators see `-NOREPLICAS` during each pause and while a restarted replica is
+away if `min-replicas-to-write` needs it.
+Verified: a live test with three nodes and three coordinators, a supervisor and a client writing; `primary-lease`,
+several shards, systemd or Docker as supervisor, and large data sets: not measured.
+
+The operator UI shows a *Restart* panel on its Overview with the same warning and the same wait.
+
+To restart at a fixed time, let the system's timer call it, for example
+[deploy/ruvio-restart.timer](../deploy/ruvio-restart.timer) with `OnCalendar=*-*-* 03:00:00`. Under `memory`
+the unit would need `--allow-data-loss`, which the example leaves out on purpose.
 
 ## Upgrade
 

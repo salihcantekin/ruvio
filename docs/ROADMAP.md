@@ -355,7 +355,9 @@ slows a command or raises RSS for the same data does not land.
 - [ ] No known acknowledged-write loss in crash testing under the documented
   durability contract.
 - [ ] Twenty-four-hour mixed-workload soak passes with bounded memory.
-  Blocked on a 24-hour dedicated soak host.
+  A first 23-hour run on Azure did not pass: memory of the data nodes kept growing after the
+  faults ended and five failovers had no injected cause
+  ([record](evidence/2026-11-28-azure-24h-soak.md)). Open until a run passes.
 - [ ] Performance is measured on bare-metal Linux and published without
   cherry-picked runs.
 

@@ -1366,9 +1366,11 @@ fn scriptable(command: &Command<'_>) -> bool {
                 | Command::MoveSlots(_)
                 | Command::Topology(_)
                 | Command::PrimaryLease(_)
+                | Command::Fence(_)
                 | Command::Migrate(_)
                 | Command::Role
                 | Command::Bgsave
+                | Command::Shutdown(_)
                 | Command::Hello { .. }
                 | Command::ClientGetName
                 | Command::ClientSetName(_)

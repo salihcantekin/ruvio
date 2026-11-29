@@ -58,7 +58,7 @@ The shard that owns a key parses, records, applies, and replies. The hot path do
 | **Owner-per-shard engine** | One owner per shard, no lock on apply. A feature allocates only when a key uses it: twenty thousand leases added about 3.6 MB, twenty thousand versioned 64-byte strings about 7.2 MB, body included. |
 | **Durability you name** | `memory`, `snapshot`, `everysec` or `always`, chosen at startup. A write is checked, appended, then applied. If the log cannot take the record, the key stays as it was and later writes return `MISCONF`. |
 | **Wire compatible** | RESP2, and RESP3 after `HELLO 3`; `redis-cli` and existing RESP clients connect. The command list that CI checks is [docs/compatibility-matrix.json](docs/compatibility-matrix.json). |
-| **Six first-party clients** | Rust, C#, Go, Java, Python and Node.js, each with a typed method for every one of the 299 listed commands and cluster routing from one seed address. |
+| **Six first-party clients** | Rust, C#, Go, Java, Python and Node.js, each with a typed method for every one of the 300 listed commands and cluster routing from one seed address. |
 | **Operator UI** | A browser view of one running server: data, command forms, Pub/Sub and ACL users. |
 
 ## Quick start
@@ -106,7 +106,7 @@ Download a binary from [GitHub Releases](https://github.com/salihcantekin/ruvio/
 
 ```bash
 # Linux x64; swap the platform for linux-arm64 or macos-arm64
-v=0.4.0
+v=0.5.0
 curl -LO https://github.com/salihcantekin/ruvio/releases/download/ruvio-$v/ruvio-$v-linux-x64.tar.gz
 tar xzf ruvio-$v-linux-x64.tar.gz
 cd ruvio-$v-linux-x64
@@ -224,6 +224,7 @@ Releases are cut from `main` by hand ([release workflow](.github/workflows/relea
 | [Ruvio.AspNetCore.RateLimiting](https://www.nuget.org/packages/Ruvio.AspNetCore.RateLimiting) | Distributed rate limiting | ![v](https://img.shields.io/nuget/v/Ruvio.AspNetCore.RateLimiting?label=) | ![dl](https://img.shields.io/nuget/dt/Ruvio.AspNetCore.RateLimiting?label=) |
 | [Ruvio.AspNetCore.Idempotency](https://www.nuget.org/packages/Ruvio.AspNetCore.Idempotency) | HTTP idempotency | ![v](https://img.shields.io/nuget/v/Ruvio.AspNetCore.Idempotency?label=) | ![dl](https://img.shields.io/nuget/dt/Ruvio.AspNetCore.Idempotency?label=) |
 | [Ruvio.Extensions.Idempotency](https://www.nuget.org/packages/Ruvio.Extensions.Idempotency) | Run work once per key outside HTTP | ![v](https://img.shields.io/nuget/v/Ruvio.Extensions.Idempotency?label=) | ![dl](https://img.shields.io/nuget/dt/Ruvio.Extensions.Idempotency?label=) |
+| [Ruvio.Extensions.FusionCache](https://www.nuget.org/packages/Ruvio.Extensions.FusionCache) | FusionCache backplane | ![v](https://img.shields.io/nuget/v/Ruvio.Extensions.FusionCache?label=) | ![dl](https://img.shields.io/nuget/dt/Ruvio.Extensions.FusionCache?label=) |
 | [Ruvio.AspNetCore.DistributedLock](https://www.nuget.org/packages/Ruvio.AspNetCore.DistributedLock) | Distributed locks and `[RuvioLock]` | ![v](https://img.shields.io/nuget/v/Ruvio.AspNetCore.DistributedLock?label=) | ![dl](https://img.shields.io/nuget/dt/Ruvio.AspNetCore.DistributedLock?label=) |
 | [ruvio-client (npm)](https://www.npmjs.com/package/ruvio-client) | Node.js SDK | ![v](https://img.shields.io/npm/v/ruvio-client?label=) | ![dl](https://img.shields.io/npm/dm/ruvio-client?label=) |
 | [ruvio-client (PyPI)](https://pypi.org/project/ruvio-client/) | Python SDK | ![v](https://img.shields.io/pypi/v/ruvio-client?label=) | ![dl](https://img.shields.io/pypi/dm/ruvio-client?label=) |
@@ -309,9 +310,9 @@ Docker RSS is not the bare-metal result; the memory detail is in [the string mem
 | [Replication](https://ruviodb.com/docs/recovery/) | WAL tail, reads from replicas, `REPLICAOF` |
 | [Automatic failover](https://ruviodb.com/docs/coordinator/) | `ruvio coordinator`: Raft-agreed failover, Sentinel-compatible discovery |
 | [Operations](https://ruviodb.com/docs/observability/) | Limits, metrics, shutdown |
-| [Testing and evidence](https://ruviodb.com/docs/testing/) | Test coverage, recorded results, open production evidence gates |
+| [Testing and evidence](https://ruviodb.com/docs/testing/) | Test coverage, recorded results, long runs on a multi-node cluster |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | What the process does and does not defend |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | Open gates, including a 24-hour soak and published bare-metal latency |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Planned work, including a 24-hour soak and published bare-metal latency |
 | [docs/RECOVERY.md](docs/RECOVERY.md#promote-a-replica-by-hand) | Promote a caught-up replica by hand |
 | [docs/RESILIENCE.md](docs/RESILIENCE.md) | Crash, power-loss and disk-fault testing and what it found |
 | [docs/TESTING.md](docs/TESTING.md) | Contributor test guide |

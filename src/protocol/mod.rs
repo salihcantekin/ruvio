@@ -21,6 +21,8 @@ pub(crate) mod consistency;
 mod tests;
 mod validate;
 
+pub(crate) use validate::KEY_BYTES_MAX;
+
 pub(crate) use command::*;
 pub use hot::*;
 pub use one_or_many::OneOrMany;
@@ -557,12 +559,17 @@ pub enum Command<'a> {
     /// `RUVIO LEASE BEGIN` (`None`) and `RUVIO LEASE GRANT ...`: the primary lease
     /// `ruvio coordinator` renews (see `primary-lease`). Rare, so the grant is boxed.
     PrimaryLease(Option<Box<LeaseGrant>>),
+    /// `RUVIO FENCE ms`: the primary refuses writes for `ms` (0 lifts it), sent by the
+    /// coordinators for a planned switchover; it ends by itself.
+    Fence(u64),
     /// `RUVIO MIGRATE ...`: the steps of moving a slot range to another node, sent by the
     /// coordinators and by the source node; the runtime reads the arguments.
     Migrate(Vec<Bytes<'a>>),
     Info(Option<Bytes<'a>>),
     Save,
     Bgsave,
+    /// `SHUTDOWN [SAVE|NOSAVE]`: stops the server the way `SIGTERM` does.
+    Shutdown(ShutdownMode),
     Get(Bytes<'a>),
     JsonGet {
         key: Bytes<'a>,
@@ -1368,6 +1375,17 @@ pub enum Command<'a> {
         key: Bytes<'a>,
         db: i64,
     },
+}
+
+/// The argument of `SHUTDOWN`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShutdownMode {
+    /// No argument.
+    Default,
+    /// `SAVE`: refused when nothing is saved (durability `memory`).
+    Save,
+    /// `NOSAVE`: the caller accepts losing the data (durability `memory`).
+    NoSave,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

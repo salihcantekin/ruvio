@@ -8,6 +8,9 @@ Current numbers are on the [performance](https://ruviodb.com/benchmarks/) and [m
 
 | Date | Record | What it measured |
 | --- | --- | --- |
+| 2026-11-28 | [Azure 24-hour soak](2026-11-28-azure-24h-soak.md) | 23 hours of load and 80 faults on a three-node cluster with a coordinator: 13 of 19 criteria passed, five failed (slot-move anomalies, unexplained failovers, memory growth) and one was not measured; the run did not pass |
+| 2026-11-27 | [Eviction and client failovers](2026-11-27-eviction-and-client-faults.md) | Every `maxmemory` policy under sustained writes inside a 256 MiB cgroup against redis-server, and the six clients writing and reading through two primary kills with TLS off and on, on a debug build |
+| 2026-11-27 | [Azure short check](2026-11-27-azure-short-check.md) | `hot_path` instruction counts against the baseline, and eight commands at pipeline 16 and 1 against Redis 8.10.2, one round on one Azure EPYC 9V74 VM |
 | 2026-10-28 | [Mac after the hot-path changes](2026-10-28-mac-hot-path.md) | 60 commands and 12 data structures against Redis on a Mac, the `dev` head after the hot-path pull requests next to the commit before them and the 2026-10-14 record |
 | 2026-10-26 | [Shard scaling](2026-10-26-azure-shard-scaling.md) | `SET`/`GET` at 1, 4 and 8 shards with a cluster-aware client against Redis and a Redis Cluster, the one-port forwarding path before and after its fix, and one-shard rows, on one Azure EPYC 9V74 VM |
 | 2026-10-16 | [Eight shards against Redis](2026-10-16-azure-8-shards.md) | 60 commands and 12 data structures, Ruvio with eight shards against one Redis core and an eight-node Redis Cluster on one Azure EPYC 9V74 VM; one-shard control run |

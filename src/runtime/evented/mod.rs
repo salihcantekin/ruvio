@@ -123,6 +123,8 @@ struct ShardState {
     replication: RefCell<Option<crate::replication::ReplicationThread>>,
     /// Whether this shard takes writes; read for every write.
     write_gate: Cell<crate::replication::WriteGate>,
+    /// Until when a primary pauses writes for a planned switchover (`RUVIO FENCE`).
+    write_fence: Cell<Option<Instant>>,
     /// Epoch of the history this shard writes as a primary (0 otherwise).
     epoch: Cell<u64>,
     /// Highest epoch a refused replica followed, set by the replication thread; checked on
@@ -140,7 +142,7 @@ struct ShardState {
     last_requested_checkpoint_at: Cell<Instant>,
     recovery: RecoveryReport,
     security: SecurityConfig,
-    checkpoints: CheckpointManager,
+    checkpoints: Arc<CheckpointManager>,
     checkpoint_generation: Cell<u64>,
     last_checkpoint_at: Cell<Instant>,
     mutations_since_checkpoint: Cell<u64>,
@@ -159,6 +161,9 @@ struct ShardState {
     /// A copy of this shard's last published checkpoint file being made for the open
     /// round on a helper thread (see `checkpoint::carry_published_file`).
     carry: RefCell<Option<checkpoint::Carry>>,
+    /// A finished checkpoint file being committed (clock, round, manifest) on a helper
+    /// thread, so the shard keeps serving while the disk syncs (see `checkpoint::Commit`).
+    commit: RefCell<Option<checkpoint::Commit>>,
     /// Like `checkpoint_failure_warned`, for a copy that failed.
     carry_failure_warned: RefCell<Option<(String, Instant, u64)>>,
     /// A `BGSAVE` was accepted and no checkpoint has completed since: restarted when aborted.
@@ -994,7 +999,10 @@ async fn serve_async(
             "sync worker does not yet support hot_keys",
         ));
     }
-    let checkpoints = CheckpointManager::new(config.persistence.clone(), config.protocol);
+    let checkpoints = Arc::new(CheckpointManager::new(
+        config.persistence.clone(),
+        config.protocol,
+    ));
     let plan = checkpoints
         .plan()
         .map_err(|error| io::Error::other(error.to_string()))?;
@@ -1262,6 +1270,7 @@ async fn serve_async(
             _ if config.replication.primary_lease => crate::replication::WriteGate::NoLease,
             _ => crate::replication::WriteGate::Open,
         }),
+        write_fence: Cell::new(None),
         epoch: Cell::new(0),
         newer_epoch: Arc::new(AtomicU64::new(0)),
         dropping: RefCell::new(Vec::new()),
@@ -1289,6 +1298,7 @@ async fn serve_async(
         checkpoint_retry_at: Cell::new(Instant::now()),
         checkpoint_failure_warned: RefCell::new(None),
         carry: RefCell::new(None),
+        commit: RefCell::new(None),
         carry_failure_warned: RefCell::new(None),
         bgsave_pending: Cell::new(false),
         waiters: RefCell::new(ListWaiters::new(DEFAULT_MAX_LIST_WAITERS)),
@@ -1362,6 +1372,23 @@ async fn serve_async(
         );
         tokio::task::spawn_local(forward::run_doorbell(Arc::clone(&forwarding.fabric)));
         tokio::task::spawn_local(remote_loop(Rc::clone(&state), shutdown.clone()));
+    }
+
+    if state.recovery.torn_tail_bytes > 0 || state.recovery.dropped_segments > 0 {
+        // Recovery removes the end of the log a crash cut off (a record being written, or a
+        // segment created but not yet given its header). Under `always` nothing in it was
+        // acknowledged; under `everysec` a write acknowledged shortly before a power cut can
+        // be in it. A log cut by something else (a file system that lost its tail, a copy
+        // that stopped early) looks the same, and then acknowledged writes are missing: the
+        // line is how an operator finds out.
+        warn!(
+            shard_id,
+            torn_tail_bytes = state.recovery.torn_tail_bytes,
+            dropped_segments = state.recovery.dropped_segments,
+            recovered_records = state.recovery.records_replayed,
+            "recovery dropped an unfinished end of the WAL; if the server was not killed or \
+             powered off while writing, check the data directory for a truncated log"
+        );
     }
 
     info!(
@@ -1554,8 +1581,22 @@ async fn serve_async(
                         .unwrap_or_else(|error| error.into_inner());
 
                     // A turn's hold is released by its first waiter; one whose waiters
-                    // all went away is released here.
-                    if let Err(error) = wal.release_tick_hold().and_then(|()| wal.sync_if_due()) {
+                    // all went away is released here. While a durable reply waits on this
+                    // replica's primary, a batch is synced at once, not on the interval; a
+                    // failure there is reported where the batch is drained.
+                    let replica_acks_each = state.role.get()
+                        == crate::config::ReplicationRole::Replica
+                        && state.replica_link.ack_each();
+                    let synced = wal.release_tick_hold().and_then(|()| {
+                        if replica_acks_each {
+                            let _ = wal.request_sync();
+                            Ok(())
+                        } else {
+                            wal.sync_if_due()
+                        }
+                    });
+
+                    if let Err(error) = synced {
                         let (wal_last_sequence, wal_unsynced_bytes) = wal.log_fields();
 
                         warn!(

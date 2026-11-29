@@ -5,13 +5,13 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "node --test tests/operator.test.js tests/console.test.js tests/theme.test.js",
+    "test": "node --test tests/operator.test.js tests/console.test.js tests/theme.test.js tests/monitor.test.js tests/keyspace.test.js tests/restart.test.js",
     "test:browser": "playwright test"
   },
   "devDependencies": {
-    "@playwright/test": "^1.64.1",
-    "@sveltejs/vite-plugin-svelte": "^5.0.3",
+    "@playwright/test": "^1.65.0",
+    "@sveltejs/vite-plugin-svelte": "^7.3.1",
     "svelte": "^5.19.0",
-    "vite": "^6.0.7"
+    "vite": "^8.3.6"
   }
 }

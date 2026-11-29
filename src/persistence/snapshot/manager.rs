@@ -257,6 +257,9 @@ impl CheckpointManager {
 
         let checkpoints = self.config.data_dir.join("checkpoints");
 
+        // A disk that stopped answering (see `STALLED_WRITE_DIRS`).
+        #[cfg(test)]
+        crate::persistence::wal::stall_write(&self.config.data_dir);
         if !checkpoints.exists() {
             crate::persistence::create_private_directory(&checkpoints)?;
             sync_directory(&self.config.data_dir)?;
@@ -411,6 +414,7 @@ impl CheckpointManager {
 
             let mut buffer = vec![0u8; SNAPSHOT_READ_BUFFER];
             let mut left = body_length;
+            let mut unsynced = 0u64;
 
             while left > 0 {
                 let take = left.min(buffer.len() as u64) as usize;
@@ -420,6 +424,15 @@ impl CheckpointManager {
                 new_hash.update(&buffer[..take]);
                 output.write_all(&buffer[..take])?;
                 left -= take as u64;
+                // Synced in steps like a new file, so the final sync does not hold the
+                // disk for the whole copy (see `SNAPSHOT_SYNC_STEP_BYTES`).
+                unsynced += take as u64;
+                if unsynced >= SNAPSHOT_SYNC_STEP_BYTES {
+                    output.sync_data()?;
+                    unsynced = 0;
+                    #[cfg(test)]
+                    note_step_sync(&directory);
+                }
             }
 
             let mut footer = [0u8; SNAPSHOT_FOOTER_LEN];
@@ -500,6 +513,22 @@ impl CheckpointManager {
         generation: u64,
         files: &[ShardFile],
     ) -> Result<(), PersistenceError> {
+        #[cfg(test)]
+        {
+            let delay = COMMIT_DELAYS
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .iter_mut()
+                .find(|(dir, _, _)| *dir == self.config.data_dir)
+                .map(|(_, delay, delayed)| {
+                    *delayed += 1;
+                    *delay
+                });
+
+            if let Some(delay) = delay {
+                std::thread::sleep(delay);
+            }
+        }
         #[cfg(test)]
         if let Some((_, left)) = FAILING_COMMITS
             .lock()

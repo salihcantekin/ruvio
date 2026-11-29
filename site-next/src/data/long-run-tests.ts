@@ -9,9 +9,50 @@ export type LongRun = {
   duration: string;
   tested: string[];
   result: string[];
+  /** "passed" when every check passed; "mixed" when some failed or were not measured. */
+  outcome?: "passed" | "mixed";
 };
 
 export const longRuns: LongRun[] = [
+  {
+    date: "2026-11-27",
+    title: "Twenty-three hours of load and failures",
+    environment: "Azure, 3 nodes (4 vCPU, 16 GB, one 1 TB Premium SSD each) and a load machine (8 vCPU)",
+    duration: "23 hours of load with 80 faults of twelve kinds; the 3 quiet hours at the end had none",
+    outcome: "mixed",
+    tested: [
+      "55.9 million counter, list and register operations in three modes, plus locks, semaphores, transfers and idempotent requests, every one recorded and checked at the end",
+      "A background load of six processes over a key space of a million keys",
+      "80 faults: primary, replica and coordinator leader killed, a replica frozen, a whole machine killed or cut off the network, network delay and loss, the coordinator leader partitioned, slots moved between groups, and every data process killed and restarted three times",
+      "19 pass or fail checks; 13 passed, 5 failed and 1 was not measured",
+    ],
+    result: [
+      "Passed: no acknowledged write lost or read stale in the mode that waits for both replicas, none lost on the group that syncs every write after the three full restarts, every fault healed within 7.3 seconds of its end (a slot move within 34), no crash, no panic, replica lag under 0.8 seconds, descriptors, threads, write-ahead log and Raft log bounded, free disk never below 94 %",
+      "Failed: 17 failovers, five of them with no injected fault (two on a host whose disk stalled, two after a one to two second delay of the coordinator leader's write that no measurement explains); the writes of the weaker modes that were lost or read stale were all around a failover",
+      "Failed: the memory of the data nodes kept growing by 9 to 21 MB an hour in the last hours after the faults had ended; the cause is not known",
+      "Failed: eight anomalies around one slot move that overlapped a failover; 549 operations with an unknown outcome outside the fault windows, most within a minute of a failover or a disk stall; one slow p99 after a coordinator leader kill",
+      "Not measured: whether every lock is linearizable, the checker did not finish on a history this long. The run did not pass",
+    ],
+  },
+  {
+    date: "2026-11-13",
+    title: "Twelve hours of load and failures",
+    environment: "Azure, 3 nodes (4 vCPU, 16 GB, one 128 GB Premium SSD each) and a load machine (8 vCPU)",
+    duration: "12 hours: 2 quiet hours, 7.5 hours with a fault every 10 to 15 minutes, 2.5 quiet hours",
+    tested: [
+      "25.2 million counter, list and register operations in three modes (async replication, writes that wait for both replicas, the official Python client), every one recorded and checked at the end",
+      "A background load of 6,000 operations per second over a key space of a million keys, part of them expiring and coming back",
+      "34 faults of ten kinds: primary, replica and coordinator leader killed, a replica frozen, a whole machine killed or cut off the network, network delay and packet loss, the coordinator leader cut off from the other coordinators, slots moved between groups, and every data process killed and restarted at once",
+      "17 pass or fail checks on correctness, recovery, failovers, latency, throughput, memory, file descriptors, disk and the coordinators' Raft log",
+    ],
+    result: [
+      "No acknowledged write lost, duplicated, invented or out of order and no stale read, in any of the three modes",
+      "Every fault recovered: the slowest 9.7 seconds after the fault ended, the median 3 seconds; a slot move took at most 13 seconds",
+      "No failover the test did not cause, no crash; after a full restart the group that syncs every write lost nothing",
+      "Memory, descriptors, the write-ahead log and the Raft log stayed bounded; free disk never fell below 94 %",
+      "All 17 checks passed. Latency followed the cloud disks: when two hosts' disks slowed for the last hours, writes that wait for both replicas went from about 22 to 30 ms at the median",
+    ],
+  },
   {
     date: "2026-10-26",
     title: "Throughput as shards are added",

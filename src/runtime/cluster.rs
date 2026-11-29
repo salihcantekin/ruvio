@@ -3,7 +3,7 @@
 use std::{
     io::{self, Write},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
@@ -65,20 +65,7 @@ fn shard_nodes(route: &ClusterRoute, peers: &[ShardPeers], shard_id: usize) -> V
     };
     let peers = peers.get(shard_id);
 
-    let followed = peers.and_then(|peers| {
-        peers
-            .primary
-            .as_ref()
-            .map(|primary| (primary.host.clone(), primary.port))
-            .or_else(|| {
-                peers
-                    .following
-                    .then(|| mapped_primary(route, shard_id))
-                    .flatten()
-            })
-    });
-
-    if let Some((primary_host, primary_port)) = followed {
+    if let Some((primary_host, primary_port)) = followed_primary(route, peers, shard_id) {
         return vec![
             Node {
                 id: node_id(&primary_host, primary_port),
@@ -104,6 +91,57 @@ fn shard_nodes(route: &ClusterRoute, peers: &[ShardPeers], shard_id: usize) -> V
     }
 
     nodes
+}
+
+/// The primary shard `shard_id` follows, when it is a replica: the one that accepted it, or
+/// before that the one the cluster map names.
+fn followed_primary(
+    route: &ClusterRoute,
+    peers: Option<&ShardPeers>,
+    shard_id: usize,
+) -> Option<(String, u16)> {
+    peers.and_then(|peers| {
+        peers
+            .primary
+            .as_ref()
+            .map(|primary| (primary.host.clone(), primary.port))
+            .or_else(|| {
+                peers
+                    .following
+                    .then(|| mapped_primary(route, shard_id))
+                    .flatten()
+            })
+    })
+}
+
+/// A write a replica refused (`READONLY`), answered the way Redis Cluster answers it: `-MOVED
+/// slot host:port` naming the node that takes writes for `slot`, so a cluster client reloads
+/// its slot table instead of writing to a demoted primary again. Only on a node of a
+/// multi-node cluster (`topology` is the cluster map): a standalone or single-node replica
+/// keeps `READONLY`, which clients that follow a failover on a plain connection rely on.
+/// `false` when no node can be named; the caller then sends `READONLY`.
+pub(crate) fn redirect_refused_write(
+    output: &mut impl Write,
+    route: Option<&ClusterRoute>,
+    topology: Option<&crate::topology::SharedTopology>,
+    peers: &[ShardPeers],
+    slot: u16,
+) -> io::Result<bool> {
+    let (Some(route), Some(topology)) = (route, topology) else {
+        return Ok(false);
+    };
+    let owner = route.slots.owner(slot);
+
+    if owner >= route.shard_count {
+        write_moved(output, &topology.get(), slot, owner, route.shard_count)?;
+        return Ok(true);
+    }
+    let Some((host, port)) = followed_primary(route, peers.get(owner), owner) else {
+        return Ok(false);
+    };
+
+    write!(output, "-MOVED {slot} {host}:{port}\r\n")?;
+    Ok(true)
 }
 
 /// Shard `shard_id` of this node's group's primary as the cluster map names it, for a replica
@@ -520,7 +558,13 @@ struct ClusterCheckpointState {
     /// A log holds a hot write it refused, which the shared hot store may still hold: no
     /// hot partition is taken until restart (see `WalSink::sync_hot_records`).
     hot_blocked: bool,
+    /// The newest round opened and the creation of its directory, made once by whichever
+    /// writer gets there first (see `prepare_round`), never under this lock.
+    prepared: Option<(u64, Arc<RoundDirectory>)>,
 }
+
+/// A round's directory, created once by the first writer that needs it (`prepare_round`).
+type RoundDirectory = OnceLock<Result<(), String>>;
 
 /// Clears a shard's carrying mark when its copy ends (see `carry_published_file`).
 struct CarryingMark<'a> {
@@ -567,6 +611,11 @@ pub(crate) struct ClusterCheckpointCoordinator {
     save_clients: AtomicUsize,
     snapshot_requests: Arc<AtomicU64>,
     state: Mutex<ClusterCheckpointState>,
+    /// Held while a closed round's manifest and `CURRENT` are written, outside `state`, so
+    /// shards that only read the round state are not held by the disk (see
+    /// [`Self::commit_if_complete`]). Taken while `state` is held and released before
+    /// `state` is taken again, so rounds publish in the order they closed.
+    commit_lock: Mutex<()>,
     /// The shared hot store, when `hot_keys` adds a hot partition to every round. Only the
     /// coordinator writes that partition, under its lock (see `submit_file`).
     hot_store: Option<crate::hot_store::SharedMemoryStore>,
@@ -602,6 +651,7 @@ impl ClusterCheckpointCoordinator {
             snapshot_requests: Arc::new(AtomicU64::new(0)),
             wals: Mutex::new((0..shard_count).map(|_| None).collect()),
             hot_waiting: AtomicBool::new(false),
+            commit_lock: Mutex::new(()),
             state: Mutex::new(ClusterCheckpointState {
                 generation,
                 open: None,
@@ -612,6 +662,7 @@ impl ClusterCheckpointCoordinator {
                 carrying: vec![false; shard_count],
                 hot_tried_at: None,
                 hot_blocked: false,
+                prepared: None,
             }),
         }
     }
@@ -679,7 +730,38 @@ impl ClusterCheckpointCoordinator {
             .len()
     }
 
-    /// Returns the open round, opening a new generation directory for the first caller.
+    /// Creates the directory of round `generation` from `begin_round`, once, before the
+    /// first file goes into it. A shard calls it from the thread that writes its file, not
+    /// its own: a disk that stops answering must not hold the shard (or this coordinator's
+    /// lock, which every shard takes).
+    pub(crate) fn prepare_round(&self, generation: u64) -> Result<(), PersistenceError> {
+        let once = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            match &state.prepared {
+                Some((prepared, once)) if *prepared == generation => Arc::clone(once),
+                _ => {
+                    return Err(PersistenceError::Failed(format!(
+                        "checkpoint round {generation} is no longer the newest"
+                    )));
+                }
+            }
+        };
+
+        once.get_or_init(|| {
+            self.manager
+                .begin_round(generation)
+                .map_err(|error| error.to_string())
+        })
+        .clone()
+        .map_err(PersistenceError::Failed)
+    }
+
+    /// Returns the open round, opening a new generation for the first caller; its
+    /// directory is created by `prepare_round`.
     pub(crate) fn begin_round(&self, shard_id: u32) -> Result<u64, PersistenceError> {
         let mut state = self
             .state
@@ -720,7 +802,7 @@ impl ClusterCheckpointCoordinator {
         // Past every round ever started: one that failed after CURRENT may be published.
         let generation = manager.allocate_generation(state.generation)?;
 
-        manager.begin_round(generation)?;
+        state.prepared = Some((generation, Arc::new(RoundDirectory::new())));
         state.open = Some(generation);
         state.hot_tried_at = None;
         Ok(generation)
@@ -755,9 +837,17 @@ impl ClusterCheckpointCoordinator {
                 return Ok(None);
             }
 
-            // Read under the lock rounds publish under: the newest published file is the
-            // one copied, never one a round published meanwhile superseded.
-            let from = self.published_generation();
+            // Read under the locks rounds publish under, after a commit in flight: the
+            // newest published file is the one copied, never one a round published
+            // meanwhile superseded.
+            let from = {
+                let _published = self
+                    .commit_lock
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+                self.published_generation()
+            };
 
             if from == 0 && !log_holds_everything {
                 return Err(PersistenceError::Failed(
@@ -791,6 +881,8 @@ impl ClusterCheckpointCoordinator {
             coordinator: self,
             index,
         };
+
+        self.prepare_round(generation)?;
 
         let file = if from == 0 {
             self.manager
@@ -837,6 +929,8 @@ impl ClusterCheckpointCoordinator {
         }
 
         let generation = self.begin_round(checkpoint.shard_id)?;
+
+        self.prepare_round(generation)?;
         let file =
             self.manager
                 .write_shard_file(generation, self.shard_count() as u32, &checkpoint)?;
@@ -961,7 +1055,7 @@ impl ClusterCheckpointCoordinator {
             return Ok(());
         }
 
-        self.commit_if_complete(&mut state, generation)
+        self.commit_if_complete(state, generation)
     }
 
     /// With a hot store, once every regular shard file is in, writes the round's hot
@@ -1053,12 +1147,17 @@ impl ClusterCheckpointCoordinator {
         }
 
         self.take_hot_partition(&mut state, generation, now, &mut alive)?;
-        self.commit_if_complete(&mut state, generation)
+        self.commit_if_complete(state, generation)
     }
 
+    /// Commits the open round once it holds every file. The round is closed under `state`;
+    /// its manifest and `CURRENT` are written after `state` is released, under
+    /// `commit_lock`, since each write waits for the disk and every shard reads the round
+    /// state on its ticks. The final round at shutdown commits under `state`: a failure
+    /// there leaves it open for a retry, and no shard is serving clients any more.
     fn commit_if_complete(
         &self,
-        state: &mut ClusterCheckpointState,
+        mut state: std::sync::MutexGuard<'_, ClusterCheckpointState>,
         generation: u64,
     ) -> Result<(), PersistenceError> {
         if state.shards.iter().any(Option::is_none) {
@@ -1075,13 +1174,31 @@ impl ClusterCheckpointCoordinator {
         // This round is closed either way: a failure after CURRENT was renamed may already
         // have published it, so its generation is never reused.
         state.open = None;
-        self.manager.commit_round(generation, &complete)?;
-        state.generation = generation;
-        state.final_published |= state.final_round;
+        let committing = self
+            .commit_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if state.final_round {
+            self.manager.commit_round(generation, &complete)?;
+            drop(committing);
+            state.generation = state.generation.max(generation);
+            state.final_published = true;
+        } else {
+            drop(state);
+            self.manager.commit_round(generation, &complete)?;
+            drop(committing);
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            state.generation = state.generation.max(generation);
+        }
         self.published_requests
             .fetch_max(answered, Ordering::AcqRel);
         self.published_generation
-            .store(generation, Ordering::Release);
+            .fetch_max(generation, Ordering::AcqRel);
         Ok(())
     }
 
@@ -1450,6 +1567,7 @@ mod tests {
         covers: u64,
     ) {
         let generation = coordinator.begin_round(shard_id).unwrap();
+        coordinator.prepare_round(generation).unwrap();
         let file = coordinator
             .manager()
             .write_shard_file(
@@ -1610,6 +1728,7 @@ mod tests {
         };
         let file = |shard_id, last_sequence| {
             let generation = coordinator.begin_round(shard_id).unwrap();
+            coordinator.prepare_round(generation).unwrap();
             let file = coordinator
                 .manager()
                 .write_shard_file(

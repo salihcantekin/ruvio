@@ -16,9 +16,13 @@ impl WalSink {
             worker.drain()?;
             if self.durable.load(Ordering::Acquire) >= self.last_sequence() {
                 self.dirty_bytes = 0;
+                self.barrier_mark = (0, 0);
             }
         }
         self.publish_staged()?;
+        self.writer.drain();
+        self.observe_write_error()?;
+        self.observe_sync_error()?;
 
         if self.dirty_bytes != 0 {
             self.fsync_always_or_cut()?;
@@ -91,7 +95,7 @@ impl WalSink {
 
         // A batch that appended nothing while the log is failed (reads, refused writes) has
         // nothing to publish; records kept from the failed batch wait for recovery.
-        if self.failed.is_some() && self.group_bytes == 0 {
+        if self.group_bytes == 0 && (self.failed.is_some() || self.writer.has_failure()) {
             return Ok(());
         }
 
@@ -131,6 +135,15 @@ impl WalSink {
         self.mark_published();
 
         Ok(())
+    }
+
+    /// After `publish_before_reply` or `publish_through`: a wait for the records up to
+    /// `through` that were handed to the writer to reach the kernel, `None` if they have.
+    /// An `everysec` reply sends after it, so a process kill loses no acknowledged write,
+    /// while a stalled disk holds only the replies, not the shard.
+    /// `wrote`: the reply's connection may have written some of these records.
+    pub(crate) fn written_wait(&self, through: u64, wrote: bool) -> Option<super::WrittenWait> {
+        self.writer.written_wait(through, wrote)
     }
 
     /// An `everysec` reply that waits for records staged in memory (its own or another
@@ -214,6 +227,11 @@ impl WalSink {
     /// or a rotation in between): cut them so a restart does not revive them. With the
     /// worker the shard thread does not know what it synced.
     fn fsync_always_or_cut(&mut self) -> Result<(), PersistenceError> {
+        // A write the writer thread could not make keeps its records for recovery, as a
+        // failed write of staged records always did: only a failed sync cuts them.
+        self.writer.drain();
+        self.observe_write_error()?;
+
         let synced = self.fsync_file();
 
         if synced.is_err() {
@@ -241,6 +259,21 @@ impl WalSink {
         }
 
         self.sync_pending()
+    }
+
+    /// `sync_batch` for a batch whose sender waits for the durable cursor, not for this call:
+    /// a replica's batch of its primary's frames. With the sync worker the batch goes to the
+    /// worker and the shard thread does not wait for the disk; the cursor advances once it is
+    /// synced, and a failed sync fails the next call. Without the worker it is synced now.
+    pub fn sync_batch_soon(&mut self, start: u64) -> Result<(), PersistenceError> {
+        if self.profile != DurabilityProfile::Always || self.sync_worker.is_none() {
+            return self.sync_batch(start);
+        }
+        if self.failed.is_some() && self.last_sequence() == start {
+            return Ok(());
+        }
+
+        self.prepare_sync_barrier().map(drop)
     }
 
     /// Closes a batch whose client went away before its commit (`start` as in `sync_batch`).
@@ -290,23 +323,11 @@ impl WalSink {
             self.dirty_bytes = self.dirty_bytes.saturating_sub(self.barrier_mark.1);
         }
         self.barrier_mark = (sequence, self.dirty_bytes);
-        if self.sync_worker_file.is_none() {
-            let file = self.file.as_ref().ok_or_else(|| {
-                PersistenceError::Failed("WAL-backed profile has no open segment".into())
-            })?;
-            let cloned = match file.try_clone() {
-                Ok(cloned) => cloned,
-                Err(error) => return self.fail(error),
-            };
-            self.sync_worker_file = Some(Arc::new(cloned));
-        }
+        // The worker waits for the writer to write these records before it syncs them.
         self.sync_worker
             .as_ref()
             .expect("enabled sync worker")
-            .submit(
-                Arc::clone(self.sync_worker_file.as_ref().expect("sync file")),
-                sequence,
-            )
+            .submit(self.writer.source(), sequence)
             .map(Some)
     }
 
@@ -348,9 +369,15 @@ impl WalSink {
             ));
         }
 
+        // What the writer holds goes to the file first; a write it could not make fails the
+        // log instead.
+        self.writer.drain();
+        self.observe_write_error()?;
+        self.observe_sync_error()?;
+
         let started = Instant::now();
         let synced = {
-            let Some(file) = &mut self.file else {
+            let Some(file) = self.writer.physical().file.clone() else {
                 return Err(PersistenceError::Failed(
                     "WAL-backed profile has no open segment".into(),
                 ));
@@ -360,6 +387,9 @@ impl WalSink {
             if let Some(error) = injected_sync_fault(&self.config.data_dir, self.shard_id) {
                 return self.fail_sync(error.to_string());
             }
+
+            #[cfg(test)]
+            delay_sync(&self.config.data_dir);
 
             // Data-only sync: on the preallocated segment the size rarely changes, so no
             // metadata commit is forced per sync.
@@ -380,6 +410,7 @@ impl WalSink {
         self.observe_sync_error()?;
         self.synced_pos = self.write_pos;
         self.dirty_bytes = 0;
+        self.barrier_mark = (0, 0);
         self.last_sync = Instant::now();
         Ok(())
     }
@@ -388,7 +419,7 @@ impl WalSink {
         let sequence = self.next_sequence;
 
         if self.group == 0 {
-            self.published.store(sequence, Ordering::Release);
+            self.writer.publish(sequence);
         }
 
         if synced {
@@ -405,8 +436,22 @@ impl WalSink {
         let sequence = self.last_sequence();
 
         if sequence > 0 {
-            self.published.store(sequence, Ordering::Release);
+            self.writer.publish(sequence);
         }
+    }
+
+    /// A write the writer thread could not make fails the log: appends are refused until
+    /// recovery writes what it kept (see `recover_if_failed`). Only paths that need the
+    /// records on disk look: a reply that only handed them over is not refused for it.
+    pub(super) fn observe_write_error(&mut self) -> Result<(), PersistenceError> {
+        if self.failed.is_none()
+            && let Some(message) = self.writer.failure_message()
+        {
+            self.failed = Some(message.clone());
+            return Err(PersistenceError::Failed(message));
+        }
+
+        Ok(())
     }
 
     pub(super) fn observe_sync_error(&mut self) -> Result<(), PersistenceError> {
@@ -448,6 +493,27 @@ impl WalSink {
     }
 
     pub(super) fn poke_background_sync(&mut self) -> Result<(), PersistenceError> {
+        self.start_background_sync(false)
+    }
+
+    /// Asks for the written records to be synced. An `everysec` log starts its background
+    /// sync now instead of on the next tick and returns without waiting for the disk; while a
+    /// sync is already running it does nothing, so a caller waiting for these records calls
+    /// it again until they are synced. An `always` log with the sync worker hands every
+    /// written record to the worker, which covers them all, so one call is enough. Any other
+    /// log flushes: an `always` log syncs before its replies anyway, and a group another task
+    /// left open must not wait for that task.
+    pub fn request_sync(&mut self) -> Result<(), PersistenceError> {
+        match self.profile {
+            DurabilityProfile::Everysec => self.start_background_sync(true),
+            DurabilityProfile::Always if self.sync_worker.is_some() => {
+                self.prepare_sync_barrier().map(drop)
+            }
+            _ => self.flush(),
+        }
+    }
+
+    fn start_background_sync(&mut self, now: bool) -> Result<(), PersistenceError> {
         self.observe_sync_error()?;
         // After a failed sync a clean one proves nothing: `durable` stays where it was.
         if self.sync_failed {
@@ -462,7 +528,7 @@ impl WalSink {
         self.publish_staged()?;
         self.mark_published();
 
-        if self.dirty_bytes == 0 || self.last_sync.elapsed() < self.config.sync_interval {
+        if self.dirty_bytes == 0 || (!now && self.last_sync.elapsed() < self.config.sync_interval) {
             return Ok(());
         }
 
@@ -470,25 +536,15 @@ impl WalSink {
             return Ok(());
         }
 
-        let Some(file) = &self.file else {
-            self.sync_running.store(false, Ordering::Release);
-
-            return Ok(());
-        };
-
-        let cloned = match file.try_clone() {
-            Ok(file) => file,
-            Err(error) => {
-                self.sync_running.store(false, Ordering::Release);
-
-                return self.fail(error);
-            }
-        };
+        // The thread waits for the writer to write these records, then syncs them.
+        let source = self.writer.source();
 
         #[cfg(test)]
         let injected = super::crash::take_io_fault(super::crash::CrashSite::Sync)
             .map(|error| (error, super::crash::take_sync_hold()));
         let sequence = self.last_sequence();
+        #[cfg(test)]
+        let data_dir = self.config.data_dir.clone();
         let running = Arc::clone(&self.sync_running);
         let durable = Arc::clone(&self.durable);
         let sync_error = Arc::clone(&self.sync_error);
@@ -510,18 +566,24 @@ impl WalSink {
                         }
                         Err(error)
                     }
-                    None => cloned.sync_data(),
+                    None => {
+                        delay_sync(&data_dir);
+                        Ok(source.sync_through(sequence))
+                    }
                 };
                 #[cfg(not(test))]
-                let synced = cloned.sync_data();
+                let synced: io::Result<_> = Ok(source.sync_through(sequence));
 
-                if let Err(error) = synced {
-                    sync_error.report(error.to_string());
-
-                    return;
+                match synced {
+                    Ok(super::sync_worker::SyncOutcome::Synced) => {
+                        durable.fetch_max(sequence, Ordering::Release);
+                    }
+                    // The shard picks up the write failure from the writer.
+                    Ok(super::sync_worker::SyncOutcome::NotWritten(_)) => {}
+                    Ok(super::sync_worker::SyncOutcome::Failed(error)) | Err(error) => {
+                        sync_error.report(error.to_string());
+                    }
                 }
-
-                durable.fetch_max(sequence, Ordering::Release);
             })
         {
             self.sync_running.store(false, Ordering::Release);

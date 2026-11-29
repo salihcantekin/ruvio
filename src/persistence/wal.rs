@@ -32,10 +32,19 @@ mod recovery;
 mod segment;
 mod sink;
 mod sync;
+mod writer;
+#[cfg(test)]
+pub(in crate::persistence) use writer::stall_write;
 
 use prefill::*;
 use recovery::*;
 use segment::*;
+use writer::*;
+
+pub(in crate::persistence) use prefill::write_all_at;
+pub(crate) use writer::WrittenWait;
+#[cfg(test)]
+pub(crate) use writer::{STALLED_WRITE_DIRS, settle_wal_writers};
 
 #[cfg(test)]
 pub(crate) use reader::read_bounded_history;
@@ -48,6 +57,9 @@ pub struct RecoveryReport {
     pub records_replayed: u64,
     pub last_sequence: u64,
     pub torn_tail_bytes: u64,
+    /// Last segments without a complete header that recovery dropped (or, read-only, would
+    /// have dropped): such a segment may be empty, so it adds nothing to `torn_tail_bytes`.
+    pub dropped_segments: u32,
 }
 
 /// Replayed WAL records with the database each one belongs to.
@@ -61,6 +73,10 @@ const WAL_GROUP_BYTES: usize = 64 * 1024;
 #[derive(Default)]
 struct SyncError {
     set: AtomicBool,
+    /// Never cleared: once any sync of the log failed, a later clean sync of the same file
+    /// proves nothing (the kernel reports a lost write-back once), so nothing may count as
+    /// durable from then on.
+    poisoned: AtomicBool,
     message: Mutex<Option<String>>,
 }
 
@@ -76,6 +92,7 @@ impl SyncError {
         let mut slot = self.lock();
 
         *slot = Some(message);
+        self.poison();
         self.set.store(true, Ordering::Release);
     }
 
@@ -84,7 +101,17 @@ impl SyncError {
         let mut slot = self.lock();
 
         slot.get_or_insert(message);
+        self.poison();
         self.set.store(true, Ordering::Release);
+    }
+
+    /// Marks the log as having failed a sync, for good.
+    fn poison(&self) {
+        self.poisoned.store(true, Ordering::SeqCst);
+    }
+
+    fn poisoned(&self) -> bool {
+        self.poisoned.load(Ordering::SeqCst)
     }
 
     fn is_set(&self) -> bool {
@@ -101,6 +128,14 @@ impl SyncError {
         slot.take()
     }
 }
+/// A checkpoint closes the open segment once it reaches this fraction of
+/// `wal_segment_bytes` (32 MiB of the default 256 MiB). Under steady writes the open segment
+/// always holds records newer than the checkpoint, so without this it only closed at full size
+/// and the records a checkpoint made redundant stayed on disk until then. Compaction also keeps
+/// at least this much of the newest log, so a replica that was away for a moment, or a
+/// change-stream reader a little behind, can still resume from it.
+const WAL_CHECKPOINT_ROTATE_DIVISOR: u64 = 8;
+
 /// How far ahead of the write cursor a segment is extended with `fallocate`.
 const WAL_PREALLOC_CHUNK: u64 = 4 * 1024 * 1024;
 /// A new chunk is requested when less than this much written-zero space is left ahead of the cursor.
@@ -109,6 +144,78 @@ const WAL_PREALLOC_AHEAD: u64 = 3 * 1024 * 1024;
 /// Data directories whose WAL syncs fail (fault injection for tests that run a server).
 #[cfg(test)]
 pub(crate) static FAILING_SYNC_DIRS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Data directories whose WAL syncs take this much longer (a slow disk), on the shard thread,
+/// on the background sync thread and on the sync worker alike.
+#[cfg(test)]
+pub(crate) static SLOW_SYNC_DIRS: Mutex<Vec<SlowSyncDir>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct SlowSyncDir {
+    pub(crate) dir: PathBuf,
+    pub(crate) delay: std::time::Duration,
+    /// Syncs delayed so far.
+    pub(crate) started: u32,
+    /// Syncs a shard's own thread ran or waited for the sync worker to finish.
+    pub(crate) on_shard_thread: u32,
+}
+
+#[cfg(test)]
+impl SlowSyncDir {
+    pub(crate) fn new(dir: &Path, delay: std::time::Duration) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            delay,
+            started: 0,
+            on_shard_thread: 0,
+        }
+    }
+}
+
+/// A single-shard server runs its shard on the thread that called `serve`.
+#[cfg(test)]
+fn on_shard_thread() -> bool {
+    std::thread::current()
+        .name()
+        .is_none_or(|name| !name.starts_with("ruvio-") || name.starts_with("ruvio-evented"))
+}
+
+#[cfg(test)]
+pub(super) fn delay_sync(data_dir: &Path) {
+    let on_shard_thread = on_shard_thread();
+    let delay = SLOW_SYNC_DIRS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .iter_mut()
+        .find(|slow| slow.dir == data_dir)
+        .map(|slow| {
+            slow.started += 1;
+            slow.on_shard_thread += u32::from(on_shard_thread);
+            slow.delay
+        });
+
+    if let Some(delay) = delay {
+        std::thread::sleep(delay);
+    }
+}
+
+/// A thread is about to wait for the sync worker of a log in `data_dir`: on a shard's
+/// thread that counts as that thread waiting for the disk.
+#[cfg(test)]
+pub(super) fn note_sync_wait(data_dir: &Path) {
+    if !on_shard_thread() {
+        return;
+    }
+    if let Some(slow) = SLOW_SYNC_DIRS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .iter_mut()
+        .find(|slow| slow.dir == data_dir)
+    {
+        slow.on_shard_thread += 1;
+    }
+}
 
 /// Like `FAILING_SYNC_DIRS`, for one shard's WAL of a data directory.
 #[cfg(test)]
@@ -197,17 +304,13 @@ pub struct WalSink {
     next_sequence: u64,
     segment_id: u64,
     segment_first_sequence: u64,
-    file: Option<File>,
     file_length: u64,
-    /// Bytes physically written; `file` is not in append mode so a preallocated tail does not move the cursor.
+    /// Bytes handed to the writer for the open segment (written or on their way); the
+    /// writer's `Physical` has what is on disk.
     write_pos: u64,
     /// End of what the last successful shard-thread `fsync` of the open segment covered.
     /// Not advanced by the sync worker, so only used where the worker is off.
     synced_pos: u64,
-    /// Size the segment file has been extended to by `fallocate` (equals `write_pos` when not preallocating).
-    prealloc_end: u64,
-    prealloc: bool,
-    prefill: Prefill,
     dirty_bytes: u64,
     /// The last sync barrier handed to the worker: its sequence and `dirty_bytes` then.
     /// Once that sequence is durable those bytes are synced, so steady writes, where a
@@ -241,10 +344,12 @@ pub struct WalSink {
     /// Bytes covered by the running background `everysec` sync; still counted in `dirty_bytes`.
     sync_in_flight: u64,
     sync_worker: Option<super::sync_worker::SyncWorker>,
-    sync_worker_file: Option<Arc<File>>,
     /// `fsync`s issued on the shard thread (rotation, shutdown, fallback, no worker) and their time.
     inline_syncs: u64,
     inline_sync_nanos: u64,
+    /// Writes the records and changes the segments; declared last, so the sync worker, which
+    /// may wait for it, stops first.
+    writer: Writer,
 }
 
 struct ClearSync(Arc<AtomicBool>);

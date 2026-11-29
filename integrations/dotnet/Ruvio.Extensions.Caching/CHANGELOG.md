@@ -4,6 +4,10 @@ Notable changes to the NuGet package `Ruvio.Extensions.Caching`. New entries go 
 
 ## Unreleased
 
+## 0.3.0 - 2026-11-29
+
+- Docs: the README points to `Ruvio.Extensions.FusionCache` for the FusionCache backplane.
+- Docs: the README shows how to use the cache as FusionCache's second level; a live-server test project covers it.
 - Docs: the README says the cache polls plain `FILLGET`.
 - Needs Ruvio.Client 0.4.0.
 - Docs: the README lists what this package checks while the host starts, and shows how to watch the circuit breaker (logs, `ruvio_client_circuit_transitions`, a `StateChanged` handler).

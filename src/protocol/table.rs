@@ -824,6 +824,14 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         commands::cmd_bgsave,
     ),
     CommandSpec::migrated(
+        "shutdown",
+        -1,
+        0,
+        (0, 0, 0),
+        &["admin", "slow", "dangerous"],
+        commands::cmd_shutdown,
+    ),
+    CommandSpec::migrated(
         "json.get",
         -2,
         READONLY,
@@ -2005,7 +2013,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         -6,
         WRITE | DENYOOM,
         (1, 1, 1),
-        &["read", "write", "geo", "slow"],
+        &["write", "geo", "slow"],
         commands::cmd_georadius,
     ),
     CommandSpec::migrated(
@@ -2013,7 +2021,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         -5,
         WRITE | DENYOOM,
         (1, 1, 1),
-        &["read", "write", "geo", "slow"],
+        &["write", "geo", "slow"],
         commands::cmd_georadiusbymember,
     ),
     CommandSpec::migrated(
