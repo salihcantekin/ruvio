@@ -4,6 +4,8 @@ Notable changes to `ruvio-ui`, the web console (Docker image and host binaries).
 
 ## Unreleased
 
+## 0.2.2 - 2026-11-29
+
 - The console's session id no longer falls back to `Math.random()`: where the browser has neither `crypto.randomUUID` nor `crypto.getRandomValues`, loading the console now fails with an error instead of using a guessable id (every current browser has `getRandomValues`, also on plain HTTP). Verified: the console's unit tests (`npm test` in `clients/ruvio-ui/web`).
 
 ## 0.2.1 - 2026-11-29
