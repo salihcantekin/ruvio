@@ -177,7 +177,13 @@ no durable write lost (lost `default` writes around a killed primary are counted
 (`plans/azure-12h.json`: 25.2 million recorded operations, 34 faults of ten kinds, a background
 load over a million keys) passed all 17 checks of the run report: no acknowledged write lost or
 read stale in any mode, every fault recovered within 10 s of its end, no failover the test did
-not cause, and memory, WAL and Raft log bounded. The results are on the
+not cause, and memory, WAL and Raft log bounded. A 23-hour run (`plans/azure-24h.json`: 80 faults
+of twelve kinds, 55.9 million acknowledged operations) did not pass: 13 of 19 criteria passed (no
+`durable` anomaly, every fault healed within 7.3 s of its end, no crash), five failed (slot-move
+anomalies around one failover, five failovers outside a fault window, memory of the data nodes
+still growing 9 to 21 MiB an hour after the faults ended, one slow p99 after a coordinator leader
+kill, 549 unexplained unknown outcomes) and the Porcupine check did not finish; see
+[the record](evidence/2026-11-28-azure-24h-soak.md). The results are on the
 [long-run tests](https://ruviodb.com/testing/) page.
 
 ## Long model-check sessions
