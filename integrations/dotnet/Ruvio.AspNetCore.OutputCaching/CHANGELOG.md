@@ -4,6 +4,8 @@ Notable changes to the NuGet package `Ruvio.AspNetCore.OutputCaching`. New entri
 
 ## Unreleased
 
+## 0.3.0 - 2026-11-29
+
 - Fixed: a cache key over `MaxKeyBytes` (a long query string, for example) answered 500 from `GetAsync`, even with `Outage.Mode = FailOpen`. It is now a miss (counted in `ruvio.output_cache.miss` with `reason` `key_too_long`) and the response is not stored. A tag over the limit still throws.
 - Needs Ruvio.Client 0.4.0.
 - Docs: the README lists what this package checks while the host starts, and shows how to watch the circuit breaker (logs, `ruvio_client_circuit_transitions`, a `StateChanged` handler).

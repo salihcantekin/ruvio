@@ -4,6 +4,8 @@ Notable changes to the NuGet package `Ruvio.AspNetCore.DistributedLock`. New ent
 
 ## Unreleased
 
+## 0.3.0 - 2026-11-29
+
 - A timeout or socket error while renewing now counts as a failed renewal (the lock is reported lost after a whole lease without success), and a failed release in `DisposeAsync` or the singleton worker is swallowed instead of escaping; the lease expires on its own.
 - Needs Ruvio.Client 0.4.0; `Fenced` needs a server with `LEASE`, `RENEW` and `RELEASE`.
 - Docs: the README lists what this package checks while the host starts, and shows how to watch the circuit breaker (logs, `ruvio_client_circuit_transitions`, a `StateChanged` handler).

@@ -4,6 +4,8 @@ Notable changes to the NuGet package `Ruvio.Extensions.Idempotency`. New entries
 
 ## Unreleased
 
+## 0.2.0 - 2026-11-29
+
 - `RuvioIdempotentExecutor` has a constructor overload taking an `ILogger`; the DI registration passes one. When the server rejects `IDEM ABORT` (a server from before it), `AbortOnException` logs one warning per process instead of failing silently.
 - Needs Ruvio.Client 0.4.0; `AbortOnException` needs a server with `IDEM ABORT`.
 - Docs: the README lists what this package checks while the host starts.

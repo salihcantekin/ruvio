@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Description>Run work once per key outside HTTP (message consumers, background jobs, gRPC) with Ruvio's native IDEM command: a repeat replays the stored result instead of running the work again.</Description>
     <PackageId>Ruvio.Extensions.Idempotency</PackageId>
     <PackageReadmeFile>README.md</PackageReadmeFile>
