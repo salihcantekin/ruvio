@@ -20,7 +20,7 @@ COPY --from=web /web/dist /src/ruvio-ui/web/dist
 WORKDIR /src/ruvio-ui
 RUN cargo build --locked --release
 
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 LABEL org.opencontainers.image.title="Ruvio UI" \
       org.opencontainers.image.description="Browser operator console for a Ruvio server." \
