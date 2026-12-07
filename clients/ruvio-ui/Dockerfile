@@ -6,7 +6,7 @@ RUN npm ci
 COPY ruvio-ui/web/ ./
 RUN npm run build
 
-FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS rust
+FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS rust
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends pkg-config \
