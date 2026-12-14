@@ -186,7 +186,9 @@ not write it twice. The C# client sends one `GET`, `MGET`, `EXISTS`,
 `HGET`, `TTL`, or `PTTL` again when the socket closes before any reply
 byte. A pipeline is not retried. The Rust client does not retry that
 command. Pub/Sub channels are subscribed again on the new
-socket. Automatic retry is on by default (exponential wait, 8 attempts).
+socket; the C# client keeps retrying a dropped Pub/Sub socket until the
+connection is disposed, since `MaxReconnectAttempts` bounds only command
+sockets. Automatic retry is on by default (exponential wait, 8 attempts).
 Turn it off and call `ReconnectAsync` / `reconnect` to own the timing, or
 supply a delay callback; returning null / `None` stops the retry.
 `ConnectionLost` / `ConnectionRestored` (C#) and `on_connection_lost` /
