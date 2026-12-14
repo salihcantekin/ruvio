@@ -101,6 +101,9 @@ internal sealed class PubSubLink : IDisposable
         catch (Exception exception)
         {
             _messages.Writer.TryComplete(exception);
+
+            // A recovery replay waits here for SUBSCRIBE confirmations that will never come.
+            _control.Writer.TryComplete(exception);
             onFailed?.Invoke(exception);
         }
     }

@@ -18,6 +18,8 @@ public sealed partial class RuvioClient : IRuvioClient
     private readonly Dictionary<string, PubSubLink> _pubsub = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<string[]>> _subscriptions = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<object>> _handlers = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _recovering = new(StringComparer.OrdinalIgnoreCase);
+    private readonly CancellationTokenSource _closing = new();
     private readonly int _database;
     private ClusterRouter? _cluster;
     private (string Host, int Port)[] _seeds;
@@ -1016,7 +1018,7 @@ public sealed partial class RuvioClient : IRuvioClient
         }
 
         RuvioSocket connection = await RuvioSocket.OpenAsync(host, port, _options, cancellationToken, subscriber: true);
-        var link = new PubSubLink(connection, DispatchMessage, FailSubscriber);
+        var link = new PubSubLink(connection, DispatchMessage, exception => FailSubscriber(key, exception));
 
         lock (_pubsubGate)
         {
@@ -1078,8 +1080,18 @@ public sealed partial class RuvioClient : IRuvioClient
         }
     }
 
-    private void FailSubscriber(Exception exception)
+    private void FailSubscriber(string key, Exception exception)
     {
+        lock (_pubsubGate)
+        {
+            // A socket a recovery loop opened and is still replaying on belongs to that loop, which
+            // counts the drop as one more failed attempt; the drop was already reported once.
+            if (_recovering.Contains(key))
+            {
+                return;
+            }
+        }
+
         NoteSocketLost(_seed.Host, _seed.Port, exception, subscriber: true);
 
         if (!_options.Reconnect || _disposed)
@@ -1087,7 +1099,7 @@ public sealed partial class RuvioClient : IRuvioClient
             return;
         }
 
-        _ = RecoverSubscribersAsync();
+        RecoverSubscribers();
     }
 
     private async Task EnsureCommandSocketAsync(CancellationToken cancellationToken)
@@ -1374,10 +1386,7 @@ public sealed partial class RuvioClient : IRuvioClient
         }
     }
 
-    private Task<RuvioSocket> OpenWithRetryAsync(string host, int port, CancellationToken cancellationToken) =>
-        OpenWithRetryAsync(host, port, cancellationToken, subscriber: false);
-
-    private async Task<RuvioSocket> OpenWithRetryAsync(string host, int port, CancellationToken cancellationToken, bool subscriber)
+    private async Task<RuvioSocket> OpenWithRetryAsync(string host, int port, CancellationToken cancellationToken)
     {
         int attempt = 0;
 
@@ -1387,7 +1396,7 @@ public sealed partial class RuvioClient : IRuvioClient
 
             try
             {
-                return await RuvioSocket.OpenAsync(host, port, _options, cancellationToken, subscriber);
+                return await RuvioSocket.OpenAsync(host, port, _options, cancellationToken);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -1437,47 +1446,156 @@ public sealed partial class RuvioClient : IRuvioClient
         ConnectionRestored?.Invoke(this, new RuvioConnectionNotice(host, port, subscriber, error: null));
     }
 
-    private async Task RecoverSubscribersAsync()
+    // Subscriptions are long-lived listeners. MaxReconnectAttempts bounds how long a command waits for a
+    // server, so it does not apply here; only an explicit ReconnectDelay that returns null stops recovery.
+    private TimeSpan? NextSubscriberDelay(int attempt)
     {
-        string[] keys;
+        if (_options.ReconnectDelay is not null)
+        {
+            return _options.ReconnectDelay(attempt);
+        }
+
+        double milliseconds = _options.ReconnectBaseDelay.TotalMilliseconds * Math.Pow(2, Math.Min(attempt - 1, 30));
+
+        return TimeSpan.FromMilliseconds(Math.Min(milliseconds, _options.ReconnectMaxDelay.TotalMilliseconds));
+    }
+
+    private void RecoverSubscribers()
+    {
+        List<string> started = [];
 
         lock (_pubsubGate)
         {
-            keys = [.. _pubsub.Where(pair => pair.Value.Connection.IsBroken).Select(pair => pair.Key)];
+            foreach (KeyValuePair<string, PubSubLink> pair in _pubsub)
+            {
+                if (pair.Value.Connection.IsBroken && _recovering.Add(pair.Key))
+                {
+                    started.Add(pair.Key);
+                }
+            }
         }
 
-        foreach (string key in keys)
+        foreach (string key in started)
         {
-            int split = key.LastIndexOf(':');
+            _ = RecoverSubscriberAsync(key);
+        }
+    }
 
-            if (split <= 0 || !int.TryParse(key[(split + 1)..], out int port))
+    private async Task RecoverSubscriberAsync(string key)
+    {
+        int split = key.LastIndexOf(':');
+
+        if (split <= 0 || !int.TryParse(key[(split + 1)..], out int port))
+        {
+            lock (_pubsubGate)
             {
-                continue;
+                _recovering.Remove(key);
             }
 
-            string host = key[..split];
+            return;
+        }
 
-            try
+        string host = key[..split];
+        bool gaveUp = false;
+        bool restored = false;
+
+        try
+        {
+            for (int attempt = 1; ; attempt++)
             {
-                await ReplaceSubscriberAsync(host, port, key);
+                Exception failure;
+
+                try
+                {
+                    await ReplaceSubscriberAsync(host, port, key);
+
+                    break;
+                }
+
+                // A connect that ran past ConnectTimeout also lands here as OperationCanceledException.
+                // Only disposal cancels this loop, so anything else is one more failed attempt.
+                catch (Exception exception) when (!_closing.IsCancellationRequested)
+                {
+                    failure = exception;
+                }
+
+                try
+                {
+                    TimeSpan? delay = NextSubscriberDelay(attempt);
+
+                    if (delay is null)
+                    {
+                        gaveUp = true;
+                        NoteSocketLost(host, port, failure, subscriber: true);
+
+                        return;
+                    }
+
+                    await Task.Delay(delay.Value, _closing.Token);
+                }
+
+                // A ReconnectDelay that throws, or returns a wait Task.Delay refuses, stops the retry as
+                // null does; retrying at once would spin.
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    gaveUp = true;
+                    NoteSocketLost(host, port, exception, subscriber: true);
+
+                    return;
+                }
+            }
+
+            restored = true;
+        }
+
+        catch (OperationCanceledException) when (_closing.IsCancellationRequested)
+        {
+        }
+
+        finally
+        {
+            bool again;
+
+            lock (_pubsubGate)
+            {
+                _recovering.Remove(key);
+
+                // The new socket may have dropped before this loop let go of the key, and that drop
+                // found the key taken and left the recovery to this loop.
+                again = !gaveUp && !_closing.IsCancellationRequested
+                    && _pubsub.TryGetValue(key, out PubSubLink? current) && current.Connection.IsBroken
+                    && _recovering.Add(key);
+            }
+
+            // Raised only after the key is released, so a drop seen from here on is reported as a drop.
+            if (restored)
+            {
                 NoteSocketRestored(host, port, subscriber: true);
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+
+            if (again)
             {
-                NoteSocketLost(host, port, exception, subscriber: true);
+                _ = RecoverSubscriberAsync(key);
             }
         }
     }
 
     private async Task ReplaceSubscriberAsync(string host, int port, string key)
     {
-        RuvioSocket connection = await OpenWithRetryAsync(host, port, CancellationToken.None, subscriber: true);
-        var link = new PubSubLink(connection, DispatchMessage, FailSubscriber);
+        RuvioSocket connection = await RuvioSocket.OpenAsync(host, port, _options, _closing.Token, subscriber: true);
+        var link = new PubSubLink(connection, DispatchMessage, exception => FailSubscriber(key, exception));
 
         string[][] replay;
 
         lock (_pubsubGate)
         {
+            if (_closing.IsCancellationRequested)
+            {
+                link.Dispose();
+
+                throw new OperationCanceledException(_closing.Token);
+            }
+
             replay = _subscriptions.TryGetValue(key, out List<string[]>? stored) ? [.. stored] : [];
 
             if (_pubsub.TryGetValue(key, out PubSubLink? previous))
@@ -1490,7 +1608,7 @@ public sealed partial class RuvioClient : IRuvioClient
 
         foreach (string[] command in replay)
         {
-            await link.SendAsync(command, Math.Max(1, command.Length - 1), CancellationToken.None);
+            await link.SendAsync(command, Math.Max(1, command.Length - 1), _closing.Token);
         }
     }
 
@@ -1531,6 +1649,10 @@ public sealed partial class RuvioClient : IRuvioClient
         }
 
         _disposed = true;
+
+        // Not disposed: a recovery loop may still read its token after this returns.
+        _closing.Cancel();
+
         lock (_pubsubGate)
         {
             foreach (PubSubLink link in _pubsub.Values)

@@ -99,6 +99,151 @@ public class PubSubRecoveryTests
         await twice.Task.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
+    private static async Task<(RuvioConnection Connection, RuvioClient Client, FakeConn Command)> OpenWithPassword(
+        FakeServer server, Action<RuvioClientOptions> configure)
+    {
+        Task<RuvioConnection> connecting = RuvioConnection.ConnectAsync(server.Options(o =>
+        {
+            o.Password = "pw";
+            configure(o);
+        }));
+        FakeConn command = await server.AcceptAsync();
+
+        await command.Expect("AUTH", "pw");
+        await command.Reply("+OK\r\n");
+        RuvioConnection connection = await connecting;
+
+        return (connection, await connection.GetDefaultDatabaseAsync(), command);
+    }
+
+    private static async Task<FakeConn> AcceptSubscriber(FakeServer server)
+    {
+        FakeConn conn = await server.AcceptAsync();
+
+        await conn.Expect("AUTH", "pw");
+        await conn.Reply("+OK\r\n");
+        await conn.Expect("SUBSCRIBE", "news");
+        await conn.Reply(Confirm("subscribe", "news", 1));
+
+        return conn;
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task ASubscriberKeepsReconnectingAfterTheAttemptLimitRanOut()
+    {
+        using var server = new FakeServer();
+        (RuvioConnection connection, RuvioClient client, FakeConn command) = await OpenWithPassword(server, o =>
+        {
+            o.MaxReconnectAttempts = 1;
+            o.ReconnectBaseDelay = TimeSpan.FromMilliseconds(10);
+            o.ReconnectMaxDelay = TimeSpan.FromMilliseconds(50);
+        });
+        using FakeConn _ = command;
+        await using RuvioConnection _c = connection;
+        int losses = 0;
+        var restored = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var seen = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        connection.ConnectionLost += (_, notice) => { if (notice.Subscriber) { Interlocked.Increment(ref losses); } };
+        connection.ConnectionRestored += (_, notice) => { if (notice.Subscriber) { restored.TrySetResult(); } };
+
+        ValueTask subscribe = client.SubscribeAsync("news", message => seen.TrySetResult(message.Payload));
+        using FakeConn first = await AcceptSubscriber(server);
+
+        await subscribe;
+        first.Close();
+
+        // A server that is still starting refuses every attempt; one attempt is the whole budget for commands.
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            using FakeConn refused = await server.AcceptAsync();
+
+            await refused.Expect("AUTH", "pw");
+            await refused.Reply("-LOADING Ruvio is loading the dataset in memory\r\n");
+        }
+
+        using FakeConn back = await AcceptSubscriber(server);
+
+        await restored.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await back.Reply(Push("news", "back"));
+        Assert.Equal("back", await seen.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(1, Volatile.Read(ref losses));
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task ASubscriberThatDropsAgainBeforeTheReplayIsConfirmedIsReopenedOnceMore()
+    {
+        using var server = new FakeServer();
+        (RuvioConnection connection, RuvioClient client, FakeConn command) = await Open(server, o =>
+        {
+            o.ReconnectBaseDelay = TimeSpan.FromMilliseconds(10);
+            o.ReconnectMaxDelay = TimeSpan.FromMilliseconds(50);
+        });
+        using FakeConn _ = command;
+        await using RuvioConnection _c = connection;
+        int losses = 0;
+        var restored = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var seen = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        connection.ConnectionLost += (_, notice) => { if (notice.Subscriber) { Interlocked.Increment(ref losses); } };
+        connection.ConnectionRestored += (_, notice) => { if (notice.Subscriber) { restored.TrySetResult(); } };
+
+        ValueTask subscribe = client.SubscribeAsync("news", message => seen.TrySetResult(message.Payload));
+        using FakeConn first = await server.AcceptAsync();
+
+        await first.Expect("SUBSCRIBE", "news");
+        await first.Reply(Confirm("subscribe", "news", 1));
+        await subscribe;
+        first.Close();
+
+        // The server comes back, reads the replayed SUBSCRIBE and dies again before confirming it.
+        using (FakeConn flapped = await server.AcceptAsync())
+        {
+            await flapped.Expect("SUBSCRIBE", "news");
+        }
+
+        using FakeConn back = await server.AcceptAsync();
+
+        await back.Expect("SUBSCRIBE", "news");
+        await back.Reply(Confirm("subscribe", "news", 1));
+        await restored.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await back.Reply(Push("news", "back"));
+        Assert.Equal("back", await seen.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(1, Volatile.Read(ref losses));
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task AReconnectDelayThatCannotBeWaitedStopsTheSubscriberRetryAndReportsIt()
+    {
+        using var server = new FakeServer();
+        (RuvioConnection connection, RuvioClient client, FakeConn command) = await OpenWithPassword(server, o =>
+            o.ReconnectDelay = _ => TimeSpan.FromMilliseconds(-5));
+        using FakeConn _ = command;
+        await using RuvioConnection _c = connection;
+        var stopped = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int losses = 0;
+
+        connection.ConnectionLost += (_, notice) =>
+        {
+            if (notice.Subscriber && Interlocked.Increment(ref losses) == 2)
+            {
+                stopped.TrySetResult(notice.Error);
+            }
+        };
+
+        ValueTask subscribe = client.SubscribeAsync("news", _ => { });
+        using FakeConn first = await AcceptSubscriber(server);
+
+        await subscribe;
+        first.Close();
+
+        using FakeConn refused = await server.AcceptAsync();
+
+        await refused.Expect("AUTH", "pw");
+        await refused.Reply("-LOADING Ruvio is loading the dataset in memory\r\n");
+        Assert.IsType<ArgumentOutOfRangeException>(await stopped.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
     [Fact(Timeout = 20000)]
     public async Task WithoutReconnectADroppedSubscriberEndsTheListenStream()
     {
