@@ -142,7 +142,10 @@ public sealed class RuvioClientOptions
     /// </summary>
     public bool Reconnect { get; set; } = true;
 
-    /// <summary>How many times a reconnect tries <c>connect</c> before giving up. One means a single try.</summary>
+    /// <summary>
+    /// How many times a reconnect of a command or shard socket tries <c>connect</c> before giving up. One means a
+    /// single try. A dropped Pub/Sub socket does not use it: it keeps trying until the connection is disposed.
+    /// </summary>
     public int MaxReconnectAttempts { get; set; } = 8;
 
     /// <summary>First automatic wait after a failed reconnect attempt.</summary>

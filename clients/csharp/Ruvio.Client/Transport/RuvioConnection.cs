@@ -58,8 +58,9 @@ public sealed class RuvioConnection : IRuvioConnection
     public int ShardCount => _clients.Values.FirstOrDefault()?.ShardCount ?? 0;
 
     /// <summary>
-    /// Raised when a command or subscriber socket fails and will not be retried, or the retry budget
-    /// (<see cref="RuvioClientOptions.MaxReconnectAttempts"/>) ran out. The argument is the failure.
+    /// Raised when a command or subscriber socket fails and will not be retried, the retry budget of a command
+    /// socket (<see cref="RuvioClientOptions.MaxReconnectAttempts"/>) ran out, or <see cref="RuvioClientOptions.ReconnectDelay"/>
+    /// stopped a retry. The argument is the failure.
     /// </summary>
     public event EventHandler<Exception>? ConnectionFailed;
 

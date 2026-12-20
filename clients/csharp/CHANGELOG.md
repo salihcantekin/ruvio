@@ -4,6 +4,8 @@ Notable changes to the C# packages `Ruvio.Client` and `Ruvio.Client.AspNetCore`,
 
 ## Unreleased
 
+- Fixed: a dropped Pub/Sub socket stopped trying to reconnect once `MaxReconnectAttempts` ran out (or at the first connect timeout), so its subscriptions were lost for good, even after the server came back. It now keeps trying with the exponential wait (`ReconnectBaseDelay` to `ReconnectMaxDelay`) until the connection is disposed, then subscribes again and raises `ConnectionRestored`. `MaxReconnectAttempts` still bounds command sockets; a `ReconnectDelay` that returns null still stops the retry and raises `ConnectionLost`. `ConnectionLost` is raised once when the socket drops, not for each failed attempt (issue #502).
+
 ## 0.5.0 - 2026-11-29
 
 - `ShutdownAsync` sends `SHUTDOWN [SAVE|NOSAVE]`: the server stops like `SIGTERM`; under durability `memory` it refuses without `NOSAVE`.
