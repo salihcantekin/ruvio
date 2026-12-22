@@ -4,6 +4,7 @@ Notable changes to the Java client `io.github.salihcantekin:ruvio-client`. New e
 
 ## Unreleased
 
+- When a command times out and the server has not sent a byte since it was sent, the client closes the connection (most likely half-open) instead of timing out every later command on it; the calls pending on it fail, and the next one connects again. A blocking command still inside its own wait keeps the connection open, and so does any incoming data (issue #509).
 - `RuvioErrors.withFallback`, `withFallbackAsync` and `isOutage`. Runs the fallback only when Ruvio is unreachable or not serving (failed or closed connection, timeout, `LOADING`, `MASTERDOWN`, `CLUSTERDOWN`); other errors propagate as before. Nothing changes for existing calls (issue #510).
 
 ## 0.2.1 - 2026-11-29

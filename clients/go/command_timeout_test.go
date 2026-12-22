@@ -3,9 +3,11 @@
 package ruvio
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -210,8 +212,22 @@ func lateServer(t *testing.T, late time.Duration) string {
 						pending = pending[used:]
 						seen++
 						reply := "$2\r\nok\r\n"
-						if seen <= 2 {
+						if seen == 1 {
+							// Hold the first reply until the second command is here too, then show
+							// that the peer is alive: a silent one would be disconnected.
+							for !bytes.Contains(pending, []byte("GET")) {
+								n, err := c.Read(buf)
+								if err != nil {
+									return
+								}
+								pending = append(pending, buf[:n]...)
+							}
+							if _, err := c.Write([]byte("$4\r\n")); err != nil {
+								return
+							}
 							time.Sleep(late)
+							reply = "late\r\n"
+						} else if seen == 2 {
 							reply = "$4\r\nlate\r\n"
 						}
 						if _, err := c.Write([]byte(reply)); err != nil {
@@ -257,5 +273,114 @@ func TestCommandTimeoutDropsLateRepliesAndKeepsTheConnection(t *testing.T) {
 	pl, err := p.Exec(ctx)
 	if err != nil || len(pl) != 2 || pl[0].Str() != "ok" {
 		t.Fatalf("pipeline: %v %v", pl, err)
+	}
+}
+
+// Counts accepted connections; reads and never answers the first one, answers PONG on later ones.
+func deadThenAliveServer(t *testing.T) (string, *atomic.Int32) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	accepted := &atomic.Int32{}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { c.Close() })
+			if accepted.Add(1) == 1 {
+				continue
+			}
+			go func() {
+				buf := make([]byte, 512)
+				for {
+					if _, err := c.Read(buf); err != nil {
+						return
+					}
+					if _, err := c.Write([]byte("$2\r\nok\r\n")); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String(), accepted
+}
+
+func TestCommandTimeoutClosesASilentConnection(t *testing.T) {
+	addr, accepted := deadThenAliveServer(t)
+	client := NewClient(Options{Addr: addr, CommandTimeout: 150 * time.Millisecond})
+	defer client.Close()
+
+	if _, _, err := client.Get(context.Background(), "k"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("want DeadlineExceeded, got %v", err)
+	}
+	// The connection is closed right after the call is failed, so a call racing with that
+	// may still land on it; poll until the new connection answers.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		v, ok, err := client.Get(context.Background(), "k")
+		if err == nil && ok && v == "ok" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no reconnect: %q %v %v", v, ok, err)
+		}
+	}
+	if n := accepted.Load(); n != 2 {
+		t.Fatalf("accepted %d connections, want 2", n)
+	}
+}
+
+func TestCommandTimeoutKeepsAConnectionHeldByABlockingCommand(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	blocked := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		t.Cleanup(func() { c.Close() })
+		buf := make([]byte, 512)
+		if _, err := c.Read(buf); err != nil {
+			return
+		}
+		close(blocked)
+		<-release
+		c.Write([]byte("*-1\r\n$4\r\nlate\r\n"))
+	}()
+	client := NewClient(Options{Addr: ln.Addr().String(), CommandTimeout: 150 * time.Millisecond})
+	defer client.Close()
+
+	popped := make(chan error, 1)
+	go func() {
+		_, err := client.Do(context.Background(), "BLPOP", "k", 5)
+		popped <- err
+	}()
+	select {
+	case <-blocked:
+	case <-time.After(3 * time.Second):
+		t.Fatal("BLPOP never reached the server")
+	}
+	if _, _, err := client.Get(context.Background(), "k"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("want DeadlineExceeded, got %v", err)
+	}
+	close(release)
+	select {
+	case err := <-popped:
+		if err != nil {
+			t.Fatalf("the blocking command lost its connection: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("BLPOP did not return")
 	}
 }
