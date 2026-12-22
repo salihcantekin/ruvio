@@ -4,6 +4,8 @@ Notable changes to the Java client `io.github.salihcantekin:ruvio-client`. New e
 
 ## Unreleased
 
+- Fixed: while the client followed a failover, a command issued at the moment the shared connection moved could fail with `connection closed by client`. The old connection is now closed only when nothing is being written to it or waiting on it, and a command that still picked it is written to the new one.
+
 ## 0.2.1 - 2026-11-29
 
 - `shutdown` sends `SHUTDOWN [SAVE|NOSAVE]`: the server stops like `SIGTERM`; under durability `memory` it refuses without `NOSAVE`.

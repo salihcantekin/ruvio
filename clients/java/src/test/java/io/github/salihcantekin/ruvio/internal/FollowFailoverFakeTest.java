@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.salihcantekin.ruvio.Pipeline;
+import io.github.salihcantekin.ruvio.RuvioCodec;
 import io.github.salihcantekin.ruvio.RuvioClient;
 import io.github.salihcantekin.ruvio.RuvioConnectionException;
 import io.github.salihcantekin.ruvio.RuvioException;
@@ -263,6 +264,52 @@ class FollowFailoverFakeTest {
             assertEquals(n, next.seen("SET"));
             assertTrue(peak - before < 8, "follow threads: " + peak + " (" + before + " before the burst)");
         }
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(30)
+    void aCommandBeingWrittenWhenTheConnectionMovesStillGetsItsReply() throws Exception {
+        Node old = node(MASTER);
+        Node next = node(REPLICA);
+        Link link = new Link(seeds(old.address(), next.address()).build());
+        toClose.add(link::close);
+        Connection first = link.get();
+        // The command is being encoded (the connection's write lock is held) while the client follows a failover.
+        RespOut out = first.begin();
+        out.header(1);
+        out.arg("PING");
+        old.mode = replicaOf(next.fake);
+        next.mode = MASTER;
+        link.followAfterRefusal(first);
+        while (link.get() == first) {
+            Thread.sleep(5);
+        }
+        Thread.sleep(100); // lets the follow thread reach the old connection's close, which waits for the lock
+        Request<Void> ping = new Request<>(Reply.OK, RuvioCodec.UTF8, RuvioCodec.UTF8);
+        first.end(ping);
+        ping.get(10, TimeUnit.SECONDS);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(30)
+    void aCommandThatReadTheOldConnectionBeforeTheMoveIsWrittenToTheNewOne() throws Exception {
+        Node old = node(MASTER);
+        Node next = node(REPLICA);
+        Link link = new Link(seeds(old.address(), next.address()).build());
+        toClose.add(link::close);
+        Connection first = link.get();
+        old.mode = replicaOf(next.fake);
+        next.mode = MASTER;
+        link.followAfterRefusal(first);
+        while (first.isOpen()) {
+            Thread.sleep(5);
+        }
+        RespOut out = link.begin(first);
+        out.header(1);
+        out.arg("PING");
+        Request<Void> ping = new Request<>(Reply.OK, RuvioCodec.UTF8, RuvioCodec.UTF8);
+        out.owner.end(ping);
+        ping.get(10, TimeUnit.SECONDS);
     }
 
     private static int followThreads() {

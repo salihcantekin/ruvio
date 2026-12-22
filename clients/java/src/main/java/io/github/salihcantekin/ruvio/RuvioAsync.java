@@ -58,7 +58,7 @@ public final class RuvioAsync<K, V> extends RuvioCommands<K, V> {
         if (r != null) {
             return r.begin();
         }
-        return link.get().begin();
+        return link.begin();
     }
 
     @Override

@@ -682,6 +682,34 @@ public class Connection implements AutoCloseable {
         } finally {
             lock.unlock();
         }
+        shutdown(cause);
+    }
+
+    /**
+     * Closes the connection when no reply is owed. The check and the close are one step under the write lock, so
+     * a command being written at that moment is either counted or refused by {@link #begin()}, never cut off.
+     *
+     * @return {@code false} when replies are still owed and the connection was left open
+     */
+    boolean closeIfIdle() {
+        Throwable cause = new RuvioConnectionException("connection closed by client");
+        lock.lock();
+        try {
+            if (closed != null) {
+                return true;
+            }
+            if (tail != head) {
+                return false;
+            }
+            closed = cause;
+        } finally {
+            lock.unlock();
+        }
+        shutdown(cause);
+        return true;
+    }
+
+    private void shutdown(Throwable cause) {
         try {
             // The plain socket first: closing a TLS socket sends a close_notify, which can wait behind a blocked write.
             channel.close();
