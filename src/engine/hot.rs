@@ -118,6 +118,8 @@ pub fn execute_hot_into_with_sink<C: Clock, I: StorageIndex, S: MutationSink>(
         }
 
         HotCommand::Delete(key) => {
+            shard.fill_invalidate(key);
+
             if !shard.contains_key(key) {
                 output.write_all(b":0\r\n")?;
 

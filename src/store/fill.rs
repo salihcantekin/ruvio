@@ -9,11 +9,20 @@ const MAX_MARKS: usize = 65_536;
 
 #[derive(Clone, Copy, Debug)]
 struct Mark {
-    /// Token handed to the one client allowed to fill, and when it stops being valid.
-    fill: Option<(u64, u64)>,
+    /// The one client allowed to fill.
+    fill: Option<Fill>,
     /// For a value written with `SWR`: the end of its fresh period, and its deadline (the end
     /// of the stale window), after which the mark says nothing.
     soft: Option<(u64, u64)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Fill {
+    token: u64,
+    /// When the token stops being valid.
+    expires_at: u64,
+    /// Hash of the value the key held when the token was handed out; `None` for a missing key.
+    seen: Option<u64>,
 }
 
 #[derive(Default, Debug)]
@@ -55,14 +64,20 @@ impl<C: Clock, I: StorageIndex> KvShard<C, I> {
     }
 
     /// Hand out a fill token unless a live one is out. `Err(())` when the table is full.
-    pub(crate) fn fill_acquire(&mut self, key: &[u8], fill_ms: u64) -> Result<Option<u64>, ()> {
+    /// `current` is the stored value the filler is asked to refresh, `None` for a missing key.
+    pub(crate) fn fill_acquire(
+        &mut self,
+        key: &[u8],
+        fill_ms: u64,
+        current: Option<&[u8]>,
+    ) -> Result<Option<u64>, ()> {
         let now = self.now_unix_millis().get();
         let active = self.active;
         let table = self.fill_table();
         let id = (active, Box::<[u8]>::from(key));
 
         if let Some(mark) = table.marks.get(&id)
-            && mark.fill.is_some_and(|(_, expires_at)| now < expires_at)
+            && mark.fill.is_some_and(|fill| now < fill.expires_at)
         {
             return Ok(None);
         }
@@ -71,7 +86,7 @@ impl<C: Clock, I: StorageIndex> KvShard<C, I> {
             // A stale value's mark is what makes FILLGET answer STALE and hand out a refresh
             // token; dropping it while the value lives would serve the value as fresh.
             table.marks.retain(|_, mark| {
-                mark.fill.is_some_and(|(_, expires_at)| now < expires_at)
+                mark.fill.is_some_and(|fill| now < fill.expires_at)
                     || mark.soft.is_some_and(|(_, deadline)| now < deadline)
             });
 
@@ -80,6 +95,8 @@ impl<C: Clock, I: StorageIndex> KvShard<C, I> {
             }
         }
 
+        let seen = current.map(|value| table.marks.hasher().hash_one(value));
+
         table.next_token += 1;
         let token = table.next_token;
         let mark = table.marks.entry(id).or_insert(Mark {
@@ -87,19 +104,42 @@ impl<C: Clock, I: StorageIndex> KvShard<C, I> {
             soft: None,
         });
 
-        mark.fill = Some((token, now.saturating_add(fill_ms)));
+        mark.fill = Some(Fill {
+            token,
+            expires_at: now.saturating_add(fill_ms),
+            seen,
+        });
         Ok(Some(token))
     }
 
-    /// True when `token` is the live fill token of `key`.
-    pub(crate) fn fill_token_valid(&self, key: &[u8], token: u64) -> bool {
+    /// True when `token` is the live fill token of `key` and nobody has written another value
+    /// since it was handed out. `current` is the value stored now; a value that has only
+    /// expired since then does not refuse the fill.
+    pub(crate) fn fill_accepts(&self, key: &[u8], token: u64, current: Option<&[u8]>) -> bool {
         let now = self.now_unix_millis().get();
+        let Some(table) = self.fills.as_ref() else {
+            return false;
+        };
 
-        self.fills
-            .as_ref()
-            .and_then(|table| table.marks.get(&(self.active, key.into())))
+        table
+            .marks
+            .get(&(self.active, key.into()))
             .and_then(|mark| mark.fill)
-            .is_some_and(|(live, expires_at)| live == token && now < expires_at)
+            .is_some_and(|fill| {
+                fill.token == token
+                    && now < fill.expires_at
+                    && current
+                        .is_none_or(|value| fill.seen == Some(table.marks.hasher().hash_one(value)))
+            })
+    }
+
+    /// `DEL` of `key`, stored or not: a fill in flight was computed from data the caller has
+    /// just invalidated, so its token stops being valid. One test until the first `FILLGET`.
+    #[inline]
+    pub(crate) fn fill_invalidate(&mut self, key: &[u8]) {
+        if let Some(table) = self.fills.as_mut() {
+            table.marks.remove(&(self.active, key.into()));
+        }
     }
 
     /// Milliseconds until the pending fill of `key` lapses, when one is out.
@@ -110,7 +150,7 @@ impl<C: Clock, I: StorageIndex> KvShard<C, I> {
             .as_ref()
             .and_then(|table| table.marks.get(&(database, key.into())))
             .and_then(|mark| mark.fill)
-            .map(|(_, expires_at)| expires_at.saturating_sub(now))
+            .map(|fill| fill.expires_at.saturating_sub(now))
     }
 
     /// Consume the marker after a successful `FILLSET`; remember the soft expiry and the
@@ -159,7 +199,10 @@ impl<C: Clock, I: StorageIndex> KvShard<C, I> {
 
     /// Drops every marker after `FLUSHALL`.
     pub(crate) fn fill_all_flushed(&mut self) {
-        self.fills = None;
+        // `next_token` survives, so a filler from before the flush cannot match a new token.
+        if let Some(table) = self.fills.as_mut() {
+            table.marks = AHashMap::new();
+        }
     }
 
     /// Forget the soft expiry of a key that is gone.

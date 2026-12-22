@@ -2628,7 +2628,7 @@
       "family": "strings",
       "status": "supported",
       "same_slot": false,
-      "limitations": "Ruvio command. Needs the live token from FILLGET; SWR keeps the value stale_ms past its fresh period. The soft expiry is not persisted.",
+      "limitations": "Ruvio command. Needs the live token from FILLGET (ended by DEL/UNLINK/GETDEL; refused when another value was written meanwhile); SWR keeps the value stale_ms past its fresh period. The soft expiry is not persisted.",
       "coverage": [
         "scripts/fill_stampede.py"
       ]

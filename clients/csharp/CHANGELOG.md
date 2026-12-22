@@ -4,6 +4,8 @@ Notable changes to the C# packages `Ruvio.Client` and `Ruvio.Client.AspNetCore`,
 
 ## Unreleased
 
+- `AddStreamEntryAsync` and `DeleteStreamEntriesAsync` have overloads that take the fields or ids as a list and then a `CancellationToken` (the `params` overloads cannot take one). The new `IRuvioClient` members have default implementations, so existing implementations keep compiling.
+
 ## 0.5.0 - 2026-11-29
 
 - `ShutdownAsync` sends `SHUTDOWN [SAVE|NOSAVE]`: the server stops like `SIGTERM`; under durability `memory` it refuses without `NOSAVE`.
