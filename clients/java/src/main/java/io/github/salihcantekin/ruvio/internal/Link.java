@@ -211,6 +211,32 @@ public final class Link implements AutoCloseable {
         return reopen();
     }
 
+    /**
+     * Starts a frame on the shared connection, see {@link Connection#begin()}. The frame must be ended or aborted on
+     * {@code RespOut.owner}.
+     *
+     * @return the buffer to encode into
+     * @throws RuvioConnectionException when the connection cannot be opened or failed
+     */
+    public RespOut begin() {
+        return begin(get());
+    }
+
+    /** As {@link #begin()}, starting with a connection the caller read earlier and the link may have moved away from. */
+    RespOut begin(Connection c) {
+        for (;;) {
+            try {
+                return c.begin();
+            } catch (RuvioConnectionException e) {
+                Connection now = connection;
+                if (now == null || now == c) {
+                    throw e;
+                }
+                c = now; // nothing was written to the old one: a follow replaced it
+            }
+        }
+    }
+
     private synchronized Connection reopen() {
         if (closed) {
             throw new RuvioConnectionException("client is closed");
@@ -455,14 +481,14 @@ public final class Link implements AutoCloseable {
             return;
         }
         try {
-            RespOut o = target.begin();
+            RespOut o = begin(target);
             try {
                 o.raw(command, 0, command.length);
             } catch (RuntimeException e) {
-                target.abort();
+                o.owner.abort();
                 throw e;
             }
-            target.end(r);
+            o.owner.end(r);
         } catch (RuntimeException e) {
             r.completeExceptionally(e);
         }
@@ -539,8 +565,7 @@ public final class Link implements AutoCloseable {
         if (old == null) {
             return;
         }
-        if (old.inFlight() == 0) {
-            old.close();
+        if (old.closeIfIdle()) {
             return;
         }
         // Other commands wait on the old socket: a refused one is sent again on the new socket when its reply arrives.
@@ -548,7 +573,7 @@ public final class Link implements AutoCloseable {
         try {
             BACKGROUND.execute(() -> {
                 long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(limit, 1_000));
-                while (old.isOpen() && old.inFlight() > 0 && System.nanoTime() < deadline) {
+                while (!old.closeIfIdle() && System.nanoTime() < deadline) {
                     try {
                         Thread.sleep(20);
                     } catch (InterruptedException e) {

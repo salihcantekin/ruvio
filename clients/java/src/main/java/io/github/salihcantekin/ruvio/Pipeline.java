@@ -191,8 +191,8 @@ public final class Pipeline<K, V> extends RuvioCommands<K, V> {
         if (router != null) {
             return flushCluster();
         }
-        Connection c = link.get();
-        RespOut o = c.begin();
+        RespOut o = link.begin();
+        Connection c = o.owner;
         try {
             o.raw(out.buf, 0, out.pos);
         } catch (RuntimeException e) {
