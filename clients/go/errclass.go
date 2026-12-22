@@ -63,3 +63,45 @@ func MayHaveRun(err error) bool {
 	}
 	return true
 }
+
+// IsOutage reports whether err means Ruvio could not be reached or is not serving: the connection
+// failed or closed, the call timed out (context.DeadlineExceeded), or the server answered LOADING,
+// MASTERDOWN or CLUSTERDOWN. It is narrower than IsTransient: TRYAGAIN, READONLY and NOREPLICAS come
+// from a server that is there.
+func IsOutage(err error) bool {
+	var reply *Error
+	if errors.As(err, &reply) {
+		switch reply.Prefix() {
+		case "LOADING", "MASTERDOWN", "CLUSTERDOWN":
+			return true
+		}
+		return false
+	}
+	return IsTransient(err)
+}
+
+// WithFallback runs call and, when it fails because of an outage (IsOutage), runs fallback with that
+// error instead. Every other error, such as WRONGTYPE, is returned as it is, and so is any error once
+// ctx has been cancelled. Both functions get ctx; when its deadline is what expired, give the fallback
+// its own context.
+//
+// A write that timed out or lost its connection may already have run on the server, so a fallback that
+// writes the same data elsewhere can apply it twice.
+//
+//	name, err := ruvio.WithFallback(ctx,
+//		func(ctx context.Context) (string, error) {
+//			value, _, err := client.Get(ctx, "user:1:name")
+//			return value, err
+//		},
+//		func(ctx context.Context, cause error) (string, error) {
+//			log.Printf("Ruvio is away: %v", cause)
+//			return loadName(ctx)
+//		})
+func WithFallback[T any](ctx context.Context, call func(context.Context) (T, error),
+	fallback func(context.Context, error) (T, error)) (T, error) {
+	value, err := call(ctx)
+	if err == nil || !IsOutage(err) || errors.Is(ctx.Err(), context.Canceled) {
+		return value, err
+	}
+	return fallback(ctx, err)
+}

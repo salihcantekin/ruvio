@@ -751,6 +751,10 @@ pub fn execute_in_database<'a, C: Clock, I: StorageIndex, S: MutationSink, W: Li
             Err(_) => Ok(wrong_type()),
         },
         Command::Del(keys) => {
+            for key in keys.iter() {
+                shard.fill_invalidate(key);
+            }
+
             if !keys.iter().any(|key| shard.contains_key(key)) {
                 return Ok(Response::Integer(0));
             }

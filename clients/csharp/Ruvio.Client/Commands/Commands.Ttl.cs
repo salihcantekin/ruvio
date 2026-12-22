@@ -66,6 +66,10 @@ public sealed partial class RuvioClient
         => RespRead.RequiredText(ExecuteCommandAsync(TtlCommands.StreamAdd(key, ttl, id, fields), CancellationToken.None), "XADD");
 
     /// <inheritdoc />
+    public ValueTask<string> AddStreamEntryAsync(string key, TimeSpan ttl, string id, IReadOnlyList<(string Field, string Value)> fields, CancellationToken cancellationToken = default)
+        => RespRead.RequiredText(ExecuteCommandAsync(StreamCommands.Add(key, ttl, id, fields), cancellationToken), "XADD");
+
+    /// <inheritdoc />
     public ValueTask<bool> JsonSetAsync(string key, string path, string json, SetMode mode, TimeSpan ttl, CancellationToken cancellationToken = default)
         => RespRead.NotNull(ExecuteCommandAsync(TtlCommands.JsonSet(key, path, json, mode, ttl), cancellationToken));
 }

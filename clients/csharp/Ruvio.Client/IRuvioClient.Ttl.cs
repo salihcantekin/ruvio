@@ -248,6 +248,15 @@ public partial interface IRuvioClient
     ValueTask<string> AddStreamEntryAsync(string key, TimeSpan ttl, string id, params (string Field, string Value)[] fields)
         => RespRead.RequiredText(ExecuteAsync(TtlCommands.StreamAdd(key, ttl, id, fields).AsList(), CancellationToken.None), "XADD");
 
+    /// <summary>Sends <c>XADD key EX|PX ttl id field value ...</c> with a cancellation token.</summary>
+    /// <param name="key">The key.</param>
+    /// <param name="ttl">Time to live for a stream this call creates. Must be positive.</param>
+    /// <param name="id">Entry id: <c>*</c>, <c>ms-*</c> or explicit <c>ms-seq</c>.</param>
+    /// <param name="fields">The field/value pairs of the entry; at least one.</param>
+    /// <param name="cancellationToken">Abandons the wait for the reply with an <see cref="OperationCanceledException"/>. A command that was already sent still runs on the server.</param>
+    ValueTask<string> AddStreamEntryAsync(string key, TimeSpan ttl, string id, IReadOnlyList<(string Field, string Value)> fields, CancellationToken cancellationToken = default)
+        => RespRead.RequiredText(ExecuteAsync(StreamCommands.Add(key, ttl, id, fields).AsList(), cancellationToken), "XADD");
+
     /// <summary>Sends <c>JSON.SET key path value [NX|XX] EX|PX ttl</c>: like <see cref="JsonSetAsync(string, string, string, SetMode, CancellationToken)"/>, and when the call creates the key it also sets a time to live.</summary>
     /// <param name="key">The key.</param>
     /// <param name="path">The path; <c>$</c> for the whole document.</param>

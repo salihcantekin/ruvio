@@ -123,6 +123,103 @@ public sealed class RuvioOutageOptions
     }
 
     /// <summary>
+    /// Runs <paramref name="call"/> and, when it fails because of an outage (see <see cref="IsOutage"/>), runs
+    /// <paramref name="fallback"/> instead. Every other error, such as <c>WRONGTYPE</c>, and the caller's own
+    /// cancellation reach the caller. With a <see cref="CircuitBreaker"/> configured the outcome feeds it, and while the
+    /// circuit is open <paramref name="call"/> is not run: the fallback gets a <see cref="RuvioCircuitOpenException"/>.
+    /// <see cref="Mode"/> is not read: passing a fallback is the choice.
+    /// </summary>
+    /// <remarks>
+    /// A write that timed out or lost its connection may already have run on the server, so a fallback that writes the
+    /// same data elsewhere can apply it twice.
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// string? name = await outage.ExecuteAsync(
+    ///     token => client.GetStringAsync("user:1:name", token),
+    ///     async (error, token) => await database.LoadNameAsync(1, token),
+    ///     cancellationToken);
+    /// </code>
+    /// </example>
+    /// <typeparam name="T">What the call returns.</typeparam>
+    /// <param name="call">The Ruvio call; it gets <paramref name="cancellationToken"/>.</param>
+    /// <param name="fallback">What to do during an outage; it gets the outage error, to log it.</param>
+    /// <param name="cancellationToken">The caller's token.</param>
+    /// <returns>The result of the call, or of the fallback during an outage.</returns>
+    public async ValueTask<T> ExecuteAsync<T>(
+        Func<CancellationToken, ValueTask<T>> call,
+        Func<Exception, CancellationToken, ValueTask<T>> fallback,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(call);
+        ArgumentNullException.ThrowIfNull(fallback);
+
+        Exception outage;
+
+        if (!TryEnter())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            outage = new RuvioCircuitOpenException(RetryAfter);
+        }
+        else
+        {
+            try
+            {
+                T result = await call(cancellationToken).ConfigureAwait(false);
+                Succeeded();
+
+                return result;
+            }
+            catch (Exception error) when (Failed(error, cancellationToken))
+            {
+                outage = error;
+            }
+        }
+
+        return await fallback(outage, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// <see cref="ExecuteAsync{T}"/> for a call that returns nothing.
+    /// </summary>
+    /// <param name="call">The Ruvio call; it gets <paramref name="cancellationToken"/>.</param>
+    /// <param name="fallback">What to do during an outage; it gets the outage error, to log it.</param>
+    /// <param name="cancellationToken">The caller's token.</param>
+    /// <returns>A task that ends when the call, or the fallback during an outage, has ended.</returns>
+    public async ValueTask ExecuteAsync(
+        Func<CancellationToken, ValueTask> call,
+        Func<Exception, CancellationToken, ValueTask> fallback,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(call);
+        ArgumentNullException.ThrowIfNull(fallback);
+
+        Exception outage;
+
+        if (!TryEnter())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            outage = new RuvioCircuitOpenException(RetryAfter);
+        }
+        else
+        {
+            try
+            {
+                await call(cancellationToken).ConfigureAwait(false);
+                Succeeded();
+
+                return;
+            }
+            catch (Exception error) when (Failed(error, cancellationToken))
+            {
+                outage = error;
+            }
+        }
+
+        await fallback(outage, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Whether <paramref name="error"/> means Ruvio could not be reached or is not serving yet. A cancelled
     /// <paramref name="cancellationToken"/> is the caller's own doing and never an outage.
     /// </summary>

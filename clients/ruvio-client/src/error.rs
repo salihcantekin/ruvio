@@ -50,6 +50,44 @@ const TRANSIENT_REPLIES: [&str; 6] = [
     "NOREPLICAS",
 ];
 
+const OUTAGE_REPLIES: [&str; 3] = ["LOADING", "MASTERDOWN", "CLUSTERDOWN"];
+
+/// Runs `call` and, when it fails because of an outage ([`Error::is_outage`]), runs `fallback` with that
+/// error instead. Every other error, such as `WRONGTYPE`, is returned as it is.
+///
+/// A write that timed out or lost its connection may already have run on the server, so a fallback that
+/// writes the same data elsewhere can apply it twice.
+///
+/// # Errors
+///
+/// The error of `call` when it is not an outage, otherwise whatever `fallback` returns.
+///
+/// # Examples
+///
+/// ```no_run
+/// # use ruvio_client::*;
+/// # fn load_name() -> Option<String> { None }
+/// # fn run(client: &mut Client) -> Result<(), Error> {
+/// let name = with_fallback(
+///     || client.get_string("user:1:name"),
+///     |error| {
+///         eprintln!("Ruvio is away: {error}");
+///         Ok(load_name())
+///     },
+/// )?;
+/// # Ok(())
+/// # }
+/// ```
+pub fn with_fallback<T>(
+    call: impl FnOnce() -> Result<T, Error>,
+    fallback: impl FnOnce(Error) -> Result<T, Error>,
+) -> Result<T, Error> {
+    match call() {
+        Err(error) if error.is_outage() => fallback(error),
+        result => result,
+    }
+}
+
 impl Error {
     /// True when the same call can succeed later without any change on the caller's side: the socket failed
     /// or timed out ([`Error::Io`]), or the server answered `LOADING`, `MASTERDOWN`, `CLUSTERDOWN`,
@@ -82,6 +120,18 @@ impl Error {
             Error::Server(message) => TRANSIENT_REPLIES
                 .iter()
                 .any(|code| reply_code(message) == *code),
+            Error::Protocol(_) => false,
+        }
+    }
+
+    /// True when Ruvio could not be reached or is not serving: the socket failed or timed out
+    /// ([`Error::Io`]), or the server answered `LOADING`, `MASTERDOWN` or `CLUSTERDOWN`. Narrower than
+    /// [`is_transient`](Error::is_transient): `TRYAGAIN`, `READONLY` and `NOREPLICAS` come from a server
+    /// that is there.
+    pub fn is_outage(&self) -> bool {
+        match self {
+            Error::Io(_) => true,
+            Error::Server(message) => OUTAGE_REPLIES.contains(&reply_code(message)),
             Error::Protocol(_) => false,
         }
     }
@@ -156,6 +206,34 @@ mod tests {
         assert!(Error::Io(io::Error::new(ErrorKind::TimedOut, "slow")).is_transient());
         assert!(Error::Io(io::Error::new(ErrorKind::ConnectionReset, "reset")).is_transient());
         assert!(!Error::Protocol("bad frame".into()).is_transient());
+    }
+
+    #[test]
+    fn fallback_runs_for_an_outage_only() {
+        for (error, outage) in [
+            (
+                Error::Io(io::Error::new(ErrorKind::ConnectionRefused, "refused")),
+                true,
+            ),
+            (Error::Server("LOADING dataset".into()), true),
+            (Error::Server("MASTERDOWN link".into()), true),
+            (Error::Server("CLUSTERDOWN down".into()), true),
+            (Error::Server("TRYAGAIN moving".into()), false),
+            (Error::Server("READONLY replica".into()), false),
+            (Error::Server("NOREPLICAS".into()), false),
+            (Error::Server("WRONGTYPE key".into()), false),
+            (Error::Protocol("bad frame".into()), false),
+        ] {
+            assert_eq!(error.is_outage(), outage, "{error}");
+            let text = error.to_string();
+            let result = super::with_fallback(|| Err(error), |_| Ok("fallback"));
+            match result {
+                Ok(value) => assert!(outage && value == "fallback", "{text}"),
+                Err(error) => assert!(!outage && error.to_string() == text, "{text}"),
+            }
+        }
+        let answer = super::with_fallback(|| Ok(1), |_| panic!("no outage"));
+        assert_eq!(answer.unwrap(), 1);
     }
 
     #[test]

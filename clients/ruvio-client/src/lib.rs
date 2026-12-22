@@ -104,7 +104,7 @@ pub use client::{Client, ClientOptions, ConnectionNotice, Durability, ReadPolicy
 
 pub use cluster::{hash_slot, hash_slot_bytes};
 
-pub use error::Error;
+pub use error::{Error, with_fallback};
 pub use helpers::{CacheOptions, IdemOutcome, LeaseGuard, LockGuard, SemaphorePermit, new_token};
 pub use keywords::{
     ChangeType, ChangeTypes, ClientType, ExpireCondition, InfoSection, StreamTrim, TrimMode,

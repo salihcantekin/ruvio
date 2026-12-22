@@ -28,7 +28,7 @@ pub(super) fn fill_get<'a, C: Clock, I: StorageIndex>(
     let Some(value) = value else {
         shard.fill_forget_soft(key);
 
-        return match shard.fill_acquire(key, fill_ms) {
+        return match shard.fill_acquire(key, fill_ms, None) {
             Ok(Some(token)) => Response::Array(vec![
                 Some(Cow::Borrowed(b"FILL")),
                 Some(Cow::Owned(token.to_string().into_bytes())),
@@ -47,7 +47,7 @@ pub(super) fn fill_get<'a, C: Clock, I: StorageIndex>(
 
     match shard.fill_state(key) {
         FillState::Fresh => reply(b"HIT", Some(value), None),
-        FillState::Stale => match shard.fill_acquire(key, fill_ms) {
+        FillState::Stale => match shard.fill_acquire(key, fill_ms, Some(&value)) {
             Ok(Some(token)) => {
                 let mut items = reply(b"STALE", Some(value), None);
 
@@ -76,13 +76,18 @@ pub(super) fn fill_set<'a, C: Clock, I: StorageIndex, S: MutationSink>(
     token: u64,
     swr_ms: Option<u64>,
 ) -> Result<Response<'a>, S::Error> {
-    if matches!(shard.value_kind(&key), Some(kind) if kind != ValueKind::Bytes) {
-        return Ok(wrong_type());
-    }
-
     // Token fence (LEASE-style): a filler whose marker lapsed must not overwrite the value
-    // a newer filler wrote.
-    if !shard.fill_token_valid(&key, token) {
+    // a newer filler wrote, and neither may one whose key was written or deleted meanwhile.
+    let accepted = match shard.value_view(&key) {
+        Ok(current) => {
+            let current = current.map(|view| view.to_vec());
+
+            shard.fill_accepts(&key, token, current.as_deref())
+        }
+        Err(_) => return Ok(wrong_type()),
+    };
+
+    if !accepted {
         return Ok(Response::Integer(0));
     }
 

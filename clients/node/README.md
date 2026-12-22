@@ -216,6 +216,22 @@ const visits = await policy.execute(() => client.incr('visits'));
 
 For a read, `isTransient` alone is enough.
 
+### Fallback when Ruvio is unreachable
+
+`withFallback(call, fallback)` runs the call and, only when it fails because of an outage, runs your fallback with that error. An
+outage is a connection that failed or closed, a timeout, or the replies `LOADING`, `MASTERDOWN` and `CLUSTERDOWN`
+(`isOutage` tests it). Every other error, such as `WRONGTYPE`, reaches you as before. It is narrower than "transient":
+`TRYAGAIN`, `READONLY` and `NOREPLICAS` come from a server that is there.
+
+```ts
+import { withFallback } from 'ruvio-client';
+
+const name = await withFallback(() => client.get('user:1:name'), (error) => loadName(1));
+```
+
+A write that timed out or lost its connection may already have run on the server, so a fallback that writes the same
+data elsewhere can apply it twice.
+
 ## Following a failover
 
 A standalone client with two or more `seeds`, or with `sentinelMaster`, finds the primary again after a failover instead of staying on a node that is now a replica. `followPrimary` (default `true`) turns it off; with one address and no coordinator name nothing changes. A `ClusterClient` does not follow.
