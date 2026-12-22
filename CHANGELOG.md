@@ -4,6 +4,8 @@ Notable changes to the Ruvio server (`ruvio`, `ruvio-ctl`, the Docker image and 
 
 ## Unreleased
 
+- Test tools: the soak preflight fails a node on a single sync over 10 seconds instead of 1 second, because Azure VMs freeze for a few seconds now and then; the report already counts such freezes as host stalls.
+
 - Test tools: the soak tool samples each node host's TCP retransmits and NIC errors and drops. The report's environment block lists samples with over 2 % retransmits (not judged, the fault plan drops packets) and marks the run `invalid_environment` on NIC errors or drops.
 
 ## 0.5.0 - 2026-11-29

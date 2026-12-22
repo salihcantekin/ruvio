@@ -911,19 +911,19 @@ class Preflight(unittest.TestCase):
             result = preflight.measure(directory, 1.0, clock=clock, sync=lambda fd: None)
             self.assertEqual(list(Path(directory).iterdir()), [])
         self.assertGreater(result["syncs"], 10)
-        self.assertEqual(result["stalls_over_1s"], 0)
+        self.assertEqual(result["stalls_over_limit"], 0)
         self.assertAlmostEqual(result["p50_ms"], 10.0, delta=1)
 
     def test_a_slow_disk_and_a_stall_fail_the_check(self):
         from ruvio_soak import preflight
 
-        good = {"syncs": 10, "seconds": 1, "iops": 900.0, "p50_ms": 1, "p99_ms": 2, "max_ms": 9, "stalls_over_1s": 0}
+        good = {"syncs": 10, "seconds": 1, "iops": 900.0, "p50_ms": 1, "p99_ms": 2, "max_ms": 9, "stalls_over_limit": 0}
         self.assertTrue(preflight.judge(good, 1000)["ok"])          # 90 % of the target
         self.assertTrue(preflight.judge(good, None)["ok"])          # no target: only stalls fail
         slow = preflight.judge({**good, "iops": 700.0}, 1000)
         self.assertFalse(slow["ok"])
         self.assertIn("under 80%", slow["problems"][0])
-        stalled = preflight.judge({**good, "stalls_over_1s": 1, "max_ms": 2500}, 1000)
+        stalled = preflight.judge({**good, "stalls_over_limit": 1, "max_ms": 12500}, 1000)
         self.assertFalse(stalled["ok"])
         self.assertFalse(preflight.judge({**good, "syncs": 0, "iops": 0.0}, None)["ok"])
 

@@ -1,7 +1,7 @@
 """Checks a node's data disk before a run, so a bad VM or disk is replaced instead of judged:
 8 KiB writes, each followed by `fdatasync`, the pattern of the write-ahead log, for a few
 minutes. Reports the rate and the latency; with a target rate it passes only when the disk
-reaches 80 % of it and no single sync took longer than a second.
+reaches 80 % of it and no single sync took longer than ten seconds.
 
 This file is self-contained (standard library only): the ssh mode sends its source to each node
 over stdin, so nothing has to be installed there.
@@ -20,7 +20,7 @@ import time
 BLOCK = 8192
 RING_BYTES = 64 << 20          # the file wraps here: the check never fills the disk
 MIN_SHARE_OF_TARGET = 0.8
-MAX_SYNC_S = 1.0               # one sync longer than this is a stall
+MAX_SYNC_S = 10.0              # one sync longer than this fails the node: Azure VMs freeze for a few seconds now and then, the report counts those as host stalls
 
 
 def percentile(sorted_values: list[float], fraction: float) -> float:
@@ -56,7 +56,7 @@ def measure(directory: str, seconds: float, clock=time.perf_counter, sync=getatt
             "iops": round(len(latencies) / elapsed, 1) if elapsed > 0 else 0.0,
             "p50_ms": round(percentile(ordered, 0.5) * 1000, 3), "p99_ms": round(percentile(ordered, 0.99) * 1000, 3),
             "max_ms": round((ordered[-1] if ordered else 0.0) * 1000, 3),
-            "stalls_over_1s": sum(1 for v in latencies if v > MAX_SYNC_S)}
+            "stalls_over_limit": sum(1 for v in latencies if v > MAX_SYNC_S)}
 
 
 def judge(result: dict, target_iops: float | None) -> dict:
@@ -64,8 +64,8 @@ def judge(result: dict, target_iops: float | None) -> dict:
     problems = []
     if not result["syncs"]:
         problems.append("no sync completed")
-    if result["stalls_over_1s"]:
-        problems.append(f"{result['stalls_over_1s']} sync(s) took over {MAX_SYNC_S:.0f} s (longest {result['max_ms']} ms)")
+    if result["stalls_over_limit"]:
+        problems.append(f"{result['stalls_over_limit']} sync(s) took over {MAX_SYNC_S:.0f} s (longest {result['max_ms']} ms)")
     if target_iops and result["iops"] < MIN_SHARE_OF_TARGET * target_iops:
         problems.append(f"{result['iops']} syncs/s is under {MIN_SHARE_OF_TARGET:.0%} of the target {target_iops:g}")
     return {**result, "target_iops": target_iops, "ok": not problems, "problems": problems}
