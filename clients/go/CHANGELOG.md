@@ -4,6 +4,8 @@ Notable changes to the Go client `github.com/salihcantekin/ruvio/clients/go`. A 
 
 ## Unreleased
 
+- `WithFallback(ctx, call, fallback)` and `IsOutage`. Runs the fallback only when Ruvio is unreachable or not serving (failed or closed connection, timeout, `LOADING`, `MASTERDOWN`, `CLUSTERDOWN`); other errors propagate as before. Nothing changes for existing calls (issue #510).
+
 ## v0.3.1 - 2026-11-29
 
 - `Shutdown` sends `SHUTDOWN [SAVE|NOSAVE]`: the server stops like `SIGTERM`; under durability `memory` it refuses without `NOSAVE`.
