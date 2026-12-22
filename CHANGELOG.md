@@ -4,6 +4,8 @@ Notable changes to the Ruvio server (`ruvio`, `ruvio-ctl`, the Docker image and 
 
 ## Unreleased
 
+- Test tools: the soak tool samples each node host's TCP retransmits and NIC errors and drops. The report's environment block lists samples with over 2 % retransmits (not judged, the fault plan drops packets) and marks the run `invalid_environment` on NIC errors or drops.
+
 ## 0.5.0 - 2026-11-29
 
 - Documentation: the record of the first 23-hour Azure soak (`docs/evidence/2026-11-28-azure-24h-soak.md`) and its summary in `docs/TESTING.md`, `docs/RELEASE_EVIDENCE.md`, `docs/ROADMAP.md` and on the long-run tests page. The run did not pass: 13 of 19 criteria passed, five failed and one was not measured. Verified: every number is from the run's own report; not verified: the cause of the failovers at 04:00 and 14:30 and of the memory growth.

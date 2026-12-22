@@ -152,6 +152,7 @@ The report's `environment` block counts what the machines did during the load: h
 - the stalls add up to more than 10 % of the load, or
 - one stall lasts over 60 s, or
 - any sample shows CPU steal, or
+- a sample shows NIC errors or drops (TCP retransmits are listed with their share but not judged, because the fault plan drops packets on purpose), or
 - a node failed its preflight.
 
 A failure of criteria 1-4 (acknowledged writes lost, stale reads, anomalies in a restart or a slot move) is never put down to the environment: the verdict stays `fail`. The exit code of `report` is 1 for `invalid_environment`. Not covered yet: a criterion for how fast a node is back to normal after a stall.

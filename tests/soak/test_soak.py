@@ -433,6 +433,21 @@ class LongRunPieces(unittest.TestCase):
         self.assertEqual(stalls[0]["steal_share"], 0.8)
         self.assertEqual(stalls[1]["disk_writes_per_s"], 100.0)
 
+    def test_network_counters_are_parsed_and_retransmits_are_listed(self):
+        from ruvio_soak import report
+        _, host = parse_host_stats("== host\nNetRxErrDrop: 0\nTcpOutSegs: 1000\nTcpRetransSegs: 5\n", {})
+        self.assertEqual(host, {"net_rx_err_drop": 0, "tcp_out_segs": 1000, "tcp_retrans_segs": 5})
+        hosts = [{"t": 0, "host": "host0", "tcp_out_segs": 0, "tcp_retrans_segs": 0, "net_rx_err_drop": 0, "net_tx_err_drop": 0},
+                 {"t": 10, "host": "host0", "tcp_out_segs": 1000, "tcp_retrans_segs": 50, "net_rx_err_drop": 3, "net_tx_err_drop": 0}]
+        run = report.Run.__new__(report.Run)
+        run.hosts, run.load = hosts, (0, 10)
+        run.directory = Path("/nonexistent")
+        env = report.environment(run)
+        self.assertEqual(env["retrans_intervals"], 1)
+        self.assertEqual(env["max_retrans_share"], 0.05)
+        self.assertEqual(env["net_error_intervals"], 1)
+        self.assertTrue(env["invalid"])
+
     def test_lease_and_snapshot_settings_reach_the_nodes(self):
         cluster = Cluster(hosts=["10.0.0.1", "10.0.0.2", "10.0.0.3"], primary_lease_ms=2000, snapshot_interval_ms=60000)
         env = cluster.node_env(1, "g1", "/d", "/t")

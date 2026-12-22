@@ -41,7 +41,8 @@ echo "== host"
 echo "Load: $(cut -d' ' -f1 /proc/loadavg)"
 awk '/^MemAvailable:/ {{print "MemAvailableKib: " $2}}' /proc/meminfo
 df -B1 --output=avail,size /var/lib/ruvio | tail -1 | awk '{{print "DiskAvail: " $1; print "DiskSize: " $2}}'
-awk '/eth0:/ {{print "NetRx: " $2; print "NetTx: " $10}}' /proc/net/dev
+awk '/eth0:/ {{print "NetRx: " $2; print "NetTx: " $10; print "NetRxErrDrop: " $4+$5; print "NetTxErrDrop: " $12+$13}}' /proc/net/dev
+awk '/^Tcp:/ {{if (!h) {{for (i = 1; i <= NF; i++) c[$i] = i; h = 1}} else {{print "TcpOutSegs: " $c["OutSegs"]; print "TcpRetransSegs: " $c["RetransSegs"]}}}}' /proc/net/snmp
 echo "ClockOffsetS: $(chronyc -c tracking 2>/dev/null | cut -d, -f5)"
 echo "ClkTck: $(getconf CLK_TCK)"
 awk '/^cpu / {{print "CpuIowaitTicks: " $6; print "CpuStealTicks: " $9}}' /proc/stat
@@ -58,6 +59,8 @@ STAT_NAMES = {"CpuTicks": "cpu_ticks", "Fds": "fds", "DataBytes": "data_dir_byte
               "voluntary_ctxt_switches": "ctx_voluntary", "nonvoluntary_ctxt_switches": "ctx_involuntary"}
 HOST_NAMES = {"Load": "load1", "MemAvailableKib": "mem_available_kib", "DiskAvail": "disk_avail_bytes",
               "DiskSize": "disk_size_bytes", "NetRx": "net_rx_bytes", "NetTx": "net_tx_bytes",
+              "NetRxErrDrop": "net_rx_err_drop", "NetTxErrDrop": "net_tx_err_drop",
+              "TcpOutSegs": "tcp_out_segs", "TcpRetransSegs": "tcp_retrans_segs",
               "ClockOffsetS": "clock_offset_s", "ClkTck": "clk_tck",
               # Cumulative counters: a stall shorter than the sample interval still shows as a
               # jump in the time the disk was busy or tasks waited for it.

@@ -498,6 +498,13 @@ def _host_intervals(run: Run) -> list[dict]:
         steal, tck = (number(h.get("cpu_steal_ticks")), number(before.get("cpu_steal_ticks"))), number(h.get("clk_tck"))
         if None not in steal and tck:
             entry["steal_share"] = round((steal[0] - steal[1]) / tck / seconds, 3)
+        segs = number(h.get("tcp_out_segs")), number(before.get("tcp_out_segs"))
+        retrans = number(h.get("tcp_retrans_segs")), number(before.get("tcp_retrans_segs"))
+        if None not in segs and None not in retrans and segs[0] > segs[1]:
+            entry["retrans_share"] = round((retrans[0] - retrans[1]) / (segs[0] - segs[1]), 4)
+        drops = [number(h.get(k)) for k in ("net_rx_err_drop", "net_tx_err_drop")], [number(before.get(k)) for k in ("net_rx_err_drop", "net_tx_err_drop")]
+        if None not in drops[0] and None not in drops[1]:
+            entry["net_err_drops"] = int(sum(drops[0]) - sum(drops[1]))
         for field in ("disk_writes", "disk_write_sectors", "disk_flushes", "disk_busy_ms"):
             pair = number(h.get(field)), number(before.get(field))
             if None not in pair:
@@ -518,6 +525,7 @@ def _host_stalls(run: Run, share: float = 0.5) -> list[dict]:
 ENV_MAX_STALLED_SHARE = 0.10   # stalled seconds / load seconds
 ENV_MAX_STALL_S = 60.0         # one stall (consecutive stalled samples of a host)
 ENV_PREFLIGHT_FILE = "preflight.json"
+NET_RETRANS_SHARE = 0.02      # a sample in which over 2 % of a host's TCP segments were retransmitted (listed only)
 
 
 def environment(run: Run) -> dict:
@@ -546,6 +554,10 @@ def environment(run: Run) -> dict:
     total = sum(s["stalled_s"] for s in stalls)
     longest = max((s["stalled_s"] for s in stalls), default=0.0)
     steal = [e for e in intervals if e.get("steal_share", 0) > 0]
+    # Network evidence, listed but not judged: the fault plan itself drops packets (netem,
+    # isolate), so retransmits are expected in fault windows. A NIC error or drop is not.
+    net_errors = [e for e in intervals if e.get("net_err_drops", 0) > 0]
+    retrans = [e for e in intervals if e.get("retrans_share", 0) > NET_RETRANS_SHARE]
     preflight_path = run.directory / ENV_PREFLIGHT_FILE
     preflight = json.loads(preflight_path.read_text()) if preflight_path.exists() else None
     preflight_failed = sorted(h for h, r in (preflight or {}).items() if not r.get("ok"))
@@ -556,11 +568,16 @@ def environment(run: Run) -> dict:
         reasons.append(f"one host stall lasted {longest:.0f} s (limit {ENV_MAX_STALL_S:.0f} s)")
     if steal:
         reasons.append(f"CPU steal on {len(steal)} sample intervals")
+    if net_errors:
+        reasons.append(f"NIC errors or drops on {len(net_errors)} sample intervals")
     if preflight_failed:
         reasons.append(f"preflight failed on {', '.join(preflight_failed)}")
     return {"load_s": round(seconds, 1) if seconds else None, "stalls": len(stalls), "stalled_s": round(total, 1),
             "stalled_share": round(total / seconds, 4) if seconds else None, "longest_stall_s": longest,
             "steal_intervals": len(steal), "preflight": "missing" if preflight is None else ("fail" if preflight_failed else "pass"),
+            "net_error_intervals": len(net_errors), "retrans_intervals": len(retrans),
+            "max_retrans_share": max((e["retrans_share"] for e in intervals if "retrans_share" in e), default=None),
+            "retrans_events": retrans[:50],
             "invalid": bool(reasons), "reasons": reasons, "events": stalls[:200]}
 
 
@@ -941,7 +958,9 @@ def markdown(report: dict) -> str:
     if env:
         lines += ["", "## Environment", "",
                   f"Stalls: {env['stalls']} ({env['stalled_s']} s, {env['stalled_share']} of the load), longest {env['longest_stall_s']} s; "
-                  f"steal intervals: {env['steal_intervals']}; preflight: {env['preflight']}.",
+                  f"steal intervals: {env['steal_intervals']}; preflight: {env['preflight']}; "
+                  f"NIC error intervals: {env.get('net_error_intervals')}; samples with over 2 % TCP retransmits: {env.get('retrans_intervals')} "
+                  f"(max {env.get('max_retrans_share')}, listed in report.json, not judged: the fault plan drops packets).",
                   "Invalid environment: " + ("**yes** - " + "; ".join(env["reasons"]) if env["invalid"] else "no")]
     stalls = report.get("host_stalls") or []
     lines += ["", "## Host stalls", "", f"{len(stalls)} sample intervals in which a node host waited on its disk "
