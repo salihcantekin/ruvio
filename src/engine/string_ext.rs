@@ -30,6 +30,8 @@ pub(super) fn get_del<'a, C: Clock, I: StorageIndex, S: MutationSink>(
     sink: &mut S,
     key: crate::protocol::Bytes<'a>,
 ) -> Result<Response<'a>, S::Error> {
+    shard.fill_invalidate(&key);
+
     let bytes = match shard.copy_string(&key) {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return Ok(Response::Bulk(None)),

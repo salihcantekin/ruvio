@@ -87,3 +87,39 @@ export function mayHaveRun(error: unknown): boolean {
   if (error instanceof RuvioError) return error.code === 'NOREPLICAS';
   return true;
 }
+
+const OUTAGE_CODES: ReadonlySet<string> = new Set(['LOADING', 'MASTERDOWN', 'CLUSTERDOWN']);
+
+/**
+ * Tells whether Ruvio could not be reached or is not serving: the connection failed, timed out or could not
+ * be opened ({@link ConnectionError}), or the server answered `LOADING`, `MASTERDOWN` or `CLUSTERDOWN`.
+ * Narrower than {@link isTransient}: `TRYAGAIN`, `READONLY` and `NOREPLICAS` come from a server that is there.
+ */
+export function isOutage(error: unknown): error is RuvioError | ConnectionError {
+  if (error instanceof RuvioError) return OUTAGE_CODES.has(error.code);
+  return error instanceof ConnectionError;
+}
+
+/**
+ * Runs `call` and, when it fails because of an outage ({@link isOutage}), runs `fallback` with that error
+ * instead. Every other error, such as a `WRONGTYPE` reply or an aborted signal, is thrown as it is.
+ *
+ * A write that timed out or lost its connection may already have run on the server, so a fallback that
+ * writes the same data elsewhere can apply it twice.
+ *
+ * @example
+ * ```ts
+ * const name = await withFallback(() => client.get('user:1:name'), (error) => loadName(1));
+ * ```
+ */
+export async function withFallback<T>(
+  call: () => T | PromiseLike<T>,
+  fallback: (error: RuvioError | ConnectionError) => T | PromiseLike<T>,
+): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    if (!isOutage(error)) throw error;
+    return fallback(error);
+  }
+}

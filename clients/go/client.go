@@ -59,7 +59,9 @@ type Options struct {
 	DialTimeout time.Duration
 	// CommandTimeout bounds one command, from sending it to reading its reply, when its
 	// context has no deadline; the command then fails with context.DeadlineExceeded and
-	// the connection stays usable. Default (0) 30 seconds; a negative value means no
+	// the connection stays usable. If not a byte has arrived since such a command was
+	// sent, and no blocking command is still inside its wait ahead of it, the connection is
+	// taken for half-open and closed, failing the calls pending on it. Default (0) 30 seconds; a negative value means no
 	// limit, so a half-open peer blocks a call made with context.Background() until the
 	// connection drops. A blocking command gets its own wait on top (BLPop with 5s may
 	// take 5s plus this), and one that waits forever (timeout 0) has no limit. Pub/Sub

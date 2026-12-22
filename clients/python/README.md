@@ -415,6 +415,22 @@ def visit(r):
 
 For a read, `is_transient` alone is enough.
 
+### Fallback when Ruvio is unreachable
+
+`ruvio.with_fallback(call, fallback)` (`ruvio.asyncio.with_fallback` for asyncio) runs the call and, only when it fails because of an outage, runs your fallback with that error. An
+outage is a connection that failed or closed, a timeout, or the replies `LOADING`, `MASTERDOWN` and `CLUSTERDOWN`
+(`ruvio.is_outage` tests it). Every other error, such as `WRONGTYPE`, reaches you as before. It is narrower than "transient":
+`TRYAGAIN`, `READONLY` and `NOREPLICAS` come from a server that is there.
+
+```python
+from ruvio import with_fallback
+
+name = with_fallback(lambda: client.get("user:1:name"), lambda error: load_name(1))
+```
+
+A write that timed out or lost its connection may already have run on the server, so a fallback that writes the same
+data elsewhere can apply it twice.
+
 ## Following a failover
 
 A standalone client with two or more `seeds`, or with `sentinel_master`, finds the primary again after a

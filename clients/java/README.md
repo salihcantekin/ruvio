@@ -309,6 +309,22 @@ long visits = Retry.of("visits", config).executeSupplier(() -> client.incr("visi
 
 For a read, `isTransient` alone is enough.
 
+### Fallback when Ruvio is unreachable
+
+`RuvioErrors.withFallback(call, fallback)` (`withFallbackAsync` for the async API) runs the call and, only when it fails because of an outage, runs your fallback with that error. An
+outage is a connection that failed or closed, a timeout, or the replies `LOADING`, `MASTERDOWN` and `CLUSTERDOWN`
+(`RuvioErrors.isOutage` tests it). Every other error, such as `WRONGTYPE`, reaches you as before. It is narrower than "transient":
+`TRYAGAIN`, `READONLY` and `NOREPLICAS` come from a server that is there.
+
+```java
+String name = RuvioErrors.withFallback(
+    () -> client.get("user:1:name"),
+    error -> database.loadName(1));
+```
+
+A write that timed out or lost its connection may already have run on the server, so a fallback that writes the same
+data elsewhere can apply it twice.
+
 ## Following a failover
 
 A standalone client with at least two seeds, or with a coordinator name, finds the primary again after a failover

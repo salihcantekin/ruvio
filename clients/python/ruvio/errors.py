@@ -8,6 +8,8 @@ a subclass chosen by the reply code, for example :class:`WrongTypeError`); trans
 
 from __future__ import annotations
 
+from typing import Callable, TypeVar
+
 __all__ = [
     "RuvioError",
     "ConnectionError",
@@ -24,8 +26,12 @@ __all__ = [
     "LockError",
     "WatchError",
     "is_transient",
+    "is_outage",
+    "with_fallback",
     "may_have_run",
 ]
+
+_T = TypeVar("_T")
 
 
 class RuvioError(Exception):
@@ -214,3 +220,51 @@ def may_have_run(error: BaseException) -> bool:
     if isinstance(error, ResponseError):
         return error.code == "NOREPLICAS"
     return True
+
+
+_OUTAGE_CODES = frozenset(("LOADING", "MASTERDOWN", "CLUSTERDOWN"))
+
+
+def is_outage(error: BaseException) -> bool:
+    """Tells whether Ruvio could not be reached or is not serving.
+
+    True for a failed or timed-out connection (:class:`ConnectionError`, :class:`TimeoutError`) and for the
+    server replies ``LOADING``, ``MASTERDOWN`` and ``CLUSTERDOWN``. Narrower than :func:`is_transient`:
+    ``TRYAGAIN``, ``READONLY`` and ``NOREPLICAS`` come from a server that is there.
+
+    Args:
+        error: The exception the call raised.
+
+    Returns:
+        Whether the error is an outage.
+    """
+    if isinstance(error, ResponseError):
+        return error.code in _OUTAGE_CODES
+    return isinstance(error, ConnectionError)
+
+
+def with_fallback(call: Callable[[], _T], fallback: Callable[[Exception], _T]) -> _T:
+    """Runs ``call`` and, when it fails because of an outage (:func:`is_outage`), runs ``fallback`` instead.
+
+    Every other exception, such as :class:`WrongTypeError`, is raised as it is. The asyncio version is
+    :func:`ruvio.asyncio.with_fallback`.
+
+    A write that timed out or lost its connection may already have run on the server, so a fallback that
+    writes the same data elsewhere can apply it twice.
+
+    Example:
+        >>> name = with_fallback(lambda: r.get("user:1:name"), lambda error: load_name(1))
+
+    Args:
+        call: The Ruvio call.
+        fallback: What to do during an outage; it gets the outage error, to log it.
+
+    Returns:
+        The result of ``call``, or of ``fallback`` during an outage.
+    """
+    try:
+        return call()
+    except Exception as error:
+        if not is_outage(error):
+            raise
+        return fallback(error)
