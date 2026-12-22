@@ -142,6 +142,14 @@ class LinkFakeTest {
     @Test
     void anAsyncFutureFailsAtTheCommandTimeoutAndALateReplyIsDropped() throws Exception {
         try (FakeNode n = new FakeNode(a -> {
+            if (a.get(0).equals("GET") && a.get(1).equals("first")) {
+                try {
+                    Thread.sleep(100); // answered once "slow" is out: the peer is visibly alive
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return "$5\r\nvalue\r\n";
+            }
             if (a.get(0).equals("GET") && a.get(1).equals("slow")) {
                 try {
                     Thread.sleep(450); // answers after the 300 ms limit
@@ -154,12 +162,14 @@ class LinkFakeTest {
         })) {
             try (RuvioClient<String, String> c = RuvioClient.connect(to(n).commandTimeoutMillis(300).build())) {
                 long start = System.nanoTime();
+                java.util.concurrent.CompletableFuture<String> first = c.async().get("first");
                 java.util.concurrent.CompletableFuture<String> slow = c.async().get("slow");
                 java.util.concurrent.ExecutionException e = assertThrows(java.util.concurrent.ExecutionException.class, () -> slow.get(5, java.util.concurrent.TimeUnit.SECONDS));
                 long took = (System.nanoTime() - start) / 1_000_000;
                 assertTrue(e.getCause() instanceof RuvioException, String.valueOf(e.getCause()));
                 assertTrue(e.getCause().getMessage().contains("no reply within 300 ms"), e.getCause().getMessage());
                 assertTrue(took >= 290 && took < 440, "failed after " + took + " ms");
+                assertEquals("value", first.get(5, java.util.concurrent.TimeUnit.SECONDS));
                 // The late reply is read and dropped: the next command gets its own reply, and the connection lives on.
                 java.util.concurrent.CompletableFuture<String> behind = c.async().get("fast");
                 assertEquals("value", behind.get(5, java.util.concurrent.TimeUnit.SECONDS));
@@ -177,9 +187,62 @@ class LinkFakeTest {
                 assertThrows(java.util.concurrent.ExecutionException.class, () -> timed.get(5, java.util.concurrent.TimeUnit.SECONDS));
                 long took = (System.nanoTime() - start) / 1_000_000;
                 assertTrue(took >= 1150 && took < 2000, "BLPOP 1 + 200 ms failed after " + took + " ms");
+            }
+            // A new client: a BLPOP that is never answered at all leaves a silent connection, which is closed.
+            try (RuvioClient<String, String> c = RuvioClient.connect(to(n).commandTimeoutMillis(200).build())) {
                 java.util.concurrent.CompletableFuture<?> forever = c.async().blpop(0, "k");
                 assertThrows(java.util.concurrent.TimeoutException.class, () -> forever.get(700, java.util.concurrent.TimeUnit.MILLISECONDS));
                 assertFalse(forever.isDone(), "BLPOP 0 has no deadline");
+            }
+        }
+    }
+
+    @Test
+    void aSilentConnectionIsClosedAndTheNextCommandReconnects() throws Exception {
+        // The first connection never answers a GET, as a half-open one would not.
+        FakeNode[] node = new FakeNode[1];
+        try (FakeNode n = new FakeNode(a -> a.get(0).equals("GET") && node[0].sockets.size() == 1 ? FakeNode.SILENT : ok(a))) {
+            node[0] = n;
+            try (RuvioClient<String, String> c = RuvioClient.connect(to(n).commandTimeoutMillis(150).build())) {
+                assertThrows(RuvioTimeoutException.class, () -> c.get("k"));
+                // The connection closes right after the call fails, so poll until a new one answers.
+                long deadline = System.nanoTime() + 3_000_000_000L;
+                String value = null;
+                while (value == null) {
+                    try {
+                        value = c.get("k");
+                    } catch (RuvioException e) {
+                        if (System.nanoTime() > deadline) {
+                            throw e;
+                        }
+                    }
+                }
+                assertEquals("value", value);
+                assertEquals(2, n.sockets.size(), "one connection, then one reconnect");
+            }
+        }
+    }
+
+    @Test
+    void aConnectionHeldByABlockingCommandIsNotClosed() throws Exception {
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        try (FakeNode n = new FakeNode(a -> {
+            if (!a.get(0).equals("BLPOP")) {
+                return ok(a);
+            }
+            try {
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return "*-1\r\n";
+        })) {
+            try (RuvioClient<String, String> c = RuvioClient.connect(to(n).commandTimeoutMillis(150).build())) {
+                java.util.concurrent.CompletableFuture<?> popped = c.async().blpop(5, "k");
+                assertThrows(java.util.concurrent.ExecutionException.class, () -> c.async().get("k").get(5, java.util.concurrent.TimeUnit.SECONDS));
+                release.countDown();
+                assertNull(popped.get(5, java.util.concurrent.TimeUnit.SECONDS));
+                assertEquals(1, n.sockets.size(), "the connection was kept");
             }
         }
     }

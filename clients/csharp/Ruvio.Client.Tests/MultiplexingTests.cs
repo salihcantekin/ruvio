@@ -200,9 +200,13 @@ public class MultiplexingTests
         try
         {
             // The first caller reads the socket itself; the second waits behind it. Both run out.
+            ValueTask<RespValue> earlier = mux.SendCommandAsync(new RespCommand("PING"), CancellationToken.None);
             ValueTask<RespValue> first = mux.SendCommandAsync(new RespCommand("GET", "a"), CancellationToken.None);
             ValueTask<IReadOnlyList<RespValue>> second = mux.SendAsync(
                 new IReadOnlyList<string>[] { new[] { "GET", "b" }, new[] { "GET", "c" } }, CancellationToken.None);
+            // A reply after the later commands were sent: the peer is alive, so the connection is not taken for dead.
+            await server.GetStream().WriteAsync(Encoding.ASCII.GetBytes("+PONG\r\n"));
+            Assert.Equal("PONG", (await earlier).AsString());
             await Assert.ThrowsAsync<TimeoutException>(async () => await first);
             await Assert.ThrowsAsync<TimeoutException>(async () => await second);
             Assert.False(mux.IsBroken);
@@ -213,6 +217,60 @@ public class MultiplexingTests
             await Task.Delay(50);
             await server.GetStream().WriteAsync(Encoding.ASCII.GetBytes("+PONG\r\n"));
             Assert.Equal("PONG", (await third).AsString());
+        }
+        finally
+        {
+            await mux.StopAsync();
+        }
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task CommandTimeoutClosesASilentConnection()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var tcp = new TcpClient { NoDelay = true };
+        Task connecting = tcp.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port);
+        using TcpClient server = await TestDeadlines.AcceptAsync(listener);
+        await connecting;
+        using NetworkStream stream = tcp.GetStream();
+        var mux = new CommandMultiplexer(stream, new RespReader(stream), 4, commandTimeout: TimeSpan.FromMilliseconds(200));
+        try
+        {
+            await Assert.ThrowsAsync<TimeoutException>(async () => await mux.SendCommandAsync(new RespCommand("GET", "a"), CancellationToken.None));
+
+            // The call fails first and the connection closes right after it.
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+            while (!mux.IsBroken)
+                await Task.Delay(10, deadline.Token);
+        }
+        finally
+        {
+            await mux.StopAsync();
+        }
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task CommandTimeoutKeepsAConnectionHeldByABlockingCommand()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var tcp = new TcpClient { NoDelay = true };
+        Task connecting = tcp.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port);
+        using TcpClient server = await TestDeadlines.AcceptAsync(listener);
+        await connecting;
+        using NetworkStream stream = tcp.GetStream();
+        var mux = new CommandMultiplexer(stream, new RespReader(stream), 4, commandTimeout: TimeSpan.FromMilliseconds(200));
+        try
+        {
+            ValueTask<RespValue> popped = mux.SendCommandAsync(new RespCommand("BLPOP", "k", "5"), CancellationToken.None);
+            ValueTask<RespValue> behind = mux.SendCommandAsync(new RespCommand("GET", "a"), CancellationToken.None);
+            await Assert.ThrowsAsync<TimeoutException>(async () => await behind);
+            Assert.False(mux.IsBroken);
+
+            await server.GetStream().WriteAsync(Encoding.ASCII.GetBytes("+popped\r\n+late\r\n"));
+            Assert.Equal("popped", (await popped).AsString());
         }
         finally
         {

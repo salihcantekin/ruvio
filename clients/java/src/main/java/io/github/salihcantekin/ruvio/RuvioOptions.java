@@ -359,6 +359,8 @@ public final class RuvioOptions {
          * The command is not cancelled on the server when the wait times out; the call throws a
          * {@link RuvioException}. A blocking command gets its own wait on top ({@code blpop(5, k)} may
          * take 5 s plus this), and one that waits forever (timeout 0) has no limit.
+         * If not a byte has arrived since an overdue command was sent, and no blocking command is still
+         * inside its wait ahead of it, the connection is taken for half-open and closed.
          *
          * @param millis the wait in milliseconds; 0 waits forever
          * @return this builder

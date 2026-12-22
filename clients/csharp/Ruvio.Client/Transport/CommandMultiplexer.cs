@@ -47,6 +47,8 @@ internal sealed class CommandMultiplexer
     // The request whose caller is reading the socket itself, and the token that stops that read when
     // the request expires (see LeadToken).
     private Request? _leading;
+    // The request whose replies are being read: the oldest unanswered one.
+    private Request? _reading;
     private CancellationTokenSource? _leadCancel;
     // A request whose replies a leader stopped reading at a reply boundary; the next reader goes on.
     private Request? _carried;
@@ -113,7 +115,10 @@ internal sealed class CommandMultiplexer
         request.SetCommands(commands);
 
         if (_timeoutTicks != 0)
+        {
             request.Deadline = DeadlineFor(request.QueuedAt, BlockingWait.OfPipeline(commands));
+            request.SeenReads = _reader.Reads;
+        }
 
         bool lead = CanLead(token);
 
@@ -130,7 +135,10 @@ internal sealed class CommandMultiplexer
         request.SetCommand(command);
 
         if (_timeoutTicks != 0)
+        {
             request.Deadline = DeadlineFor(request.QueuedAt, BlockingWait.OfCommand(command));
+            request.SeenReads = _reader.Reads;
+        }
 
         bool lead = CanLead(token);
 
@@ -147,7 +155,10 @@ internal sealed class CommandMultiplexer
         request.SetArguments(arguments);
 
         if (_timeoutTicks != 0)
+        {
             request.Deadline = DeadlineFor(request.QueuedAt, BlockingWait.OfArguments(arguments));
+            request.SeenReads = _reader.Reads;
+        }
 
         bool lead = CanLead(token);
 
@@ -165,7 +176,10 @@ internal sealed class CommandMultiplexer
         request.SetPayload(payload);
 
         if (_timeoutTicks != 0)
+        {
             request.Deadline = DeadlineFor(request.QueuedAt, BlockingWait.OfPayload(payload.Span));
+            request.SeenReads = _reader.Reads;
+        }
 
         bool lead = CanLead(token);
 
@@ -255,7 +269,9 @@ internal sealed class CommandMultiplexer
     /// <summary>
     /// The timer: fails each sent request whose deadline has passed with a <see cref="TimeoutException"/>.
     /// Like a cancelled wait, the request's late reply is still read and dropped, so the connection stays
-    /// in use. A stream write that has not finished within the command timeout means the peer stopped
+    /// in use. When not a single byte has arrived since an overdue command was issued, and the oldest
+    /// unanswered command is not a blocking one still inside its own wait, the connection is closed
+    /// instead: it is most likely half-open. A stream write that has not finished within the command timeout means the peer stopped
     /// reading; then the connection is closed. Re-arms for the next deadline, if any.
     /// </summary>
     private void OnTimer()
@@ -272,6 +288,9 @@ internal sealed class CommandMultiplexer
         long now = Stopwatch.GetTimestamp();
         long next = long.MaxValue;
         Request?[] ring = Volatile.Read(ref _sent)!;
+        long reads = _reader.Reads;
+        bool held = IsHeld(Volatile.Read(ref _reading), now);
+        bool silent = false;
 
         foreach (Request? request in ring)
         {
@@ -298,8 +317,22 @@ internal sealed class CommandMultiplexer
 
             TimeSpan limit = TimeSpan.FromSeconds((deadline - request.QueuedAt) / (double)Stopwatch.Frequency);
 
-            if (request.TryExpire(stamp, limit) && ReferenceEquals(request, Volatile.Read(ref _leading)))
+            long seen = request.SeenReads;
+
+            if (!request.TryExpire(stamp, limit))
+                continue;
+
+            silent |= seen == reads;
+
+            if (ReferenceEquals(request, Volatile.Read(ref _leading)))
                 Interlocked.Exchange(ref _leadCancel, null)?.Cancel();
+        }
+
+        if (silent && !held)
+        {
+            Fail(new TimeoutException($"ruvio: no data from the server within the command timeout of {_commandTimeout}"));
+
+            return;
         }
 
         long writing = Volatile.Read(ref _writeStarted);
@@ -318,6 +351,17 @@ internal sealed class CommandMultiplexer
 
         if (next != long.MaxValue)
             Arm(next);
+    }
+
+    /// <summary>True while <paramref name="oldest"/> may still legitimately keep the server silent.</summary>
+    private static bool IsHeld(Request? oldest, long now)
+    {
+        if (oldest is null || oldest.IsCompleted)
+            return false;
+
+        long deadline = Volatile.Read(ref oldest.Deadline);
+
+        return deadline == 0 || deadline > now;
     }
 
     private void StopTimer()
@@ -872,6 +916,7 @@ internal sealed class CommandMultiplexer
     private async ValueTask<ReplyRead> ReadRepliesAsync(Request request, RespValue[]? values, int index, CancellationToken lead)
     {
         bool replyStarted = index > 0;
+        Volatile.Write(ref _reading, request);
 
         try
         {
@@ -1166,6 +1211,8 @@ internal sealed class CommandMultiplexer
         internal long SentAt;
         // When the reply is due, in Stopwatch ticks; 0 for none.
         internal long Deadline;
+        // How many stream reads had returned data when the deadline was stamped.
+        internal long SeenReads;
         // The Stamp this request had when the writer recorded it for the timer.
         internal long QueuedStamp;
         internal Activity? Parent;

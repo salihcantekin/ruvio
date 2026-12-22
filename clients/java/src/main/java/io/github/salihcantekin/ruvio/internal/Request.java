@@ -20,6 +20,8 @@ public class Request<T> extends CompletableFuture<T> {
     public final RuvioCodec<?> values;
     /** When the connection's deadline check fails this request ({@code System.nanoTime} based); 0 means never. */
     long deadline;
+    /** How many socket reads had returned data when the deadline was stamped. */
+    long seenReads;
 
     /**
      * Creates a request.

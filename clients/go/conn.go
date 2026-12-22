@@ -37,6 +37,10 @@ type request struct {
 	// deadline is when the call fails with context.DeadlineExceeded, in nanoseconds on the
 	// clock of mono(); 0 means none. Set by setDeadline, checked by the reader (see expire).
 	deadline int64
+	// seen is how many socket reads had returned data when the call was issued, and issued
+	// when that was (mono() clock); see expire.
+	seen   uint64
+	issued int64
 	// skip > 0 marks a stand-in left in the FIFO for an expired request: it swallows that
 	// many late replies.
 	skip int
@@ -154,6 +158,8 @@ type conn struct {
 	rbuf   []byte
 	rr, rw int
 	p      parser
+
+	reads atomic.Uint64 // socket reads that returned data
 
 	bytesWritten atomic.Uint64
 	writes       atomic.Uint64
@@ -345,6 +351,9 @@ func (c *conn) pump() error {
 	}
 	n, err := c.nc.Read(c.rbuf[c.rw:])
 	c.rw += n
+	if n > 0 {
+		c.reads.Add(1)
+	}
 	if err != nil && n == 0 {
 		if errors.Is(err, io.EOF) {
 			err = io.ErrUnexpectedEOF
@@ -398,7 +407,7 @@ func (c *conn) readLoop() {
 }
 
 // lead reads until r completes. A request past its deadline is failed by expire, which the
-// socket read deadline wakes; the connection stays usable.
+// socket read deadline wakes; the connection stays usable unless it has gone silent.
 func (c *conn) lead(r *request) {
 	for r.state.Load() == stateWaiting {
 		if err := c.pump(); err != nil {
@@ -432,6 +441,13 @@ func (c *conn) expire() {
 	next := int64(0)
 	c.mu.Lock()
 	q := &c.pend
+	reads, silent := c.reads.Load(), false
+	// The oldest unanswered command holds back the replies behind it while it may still
+	// legitimately wait (a blocking command inside its own wait).
+	held := false
+	if h := q.peek(); h != nil && h.skip == 0 && h.state.Load() == stateWaiting {
+		held = h.deadline == 0 || h.deadline > now
+	}
 	for i := 0; i < q.size; i++ {
 		r := q.buf[(q.head+i)%len(q.buf)]
 		if r.deadline == 0 || r.skip != 0 {
@@ -447,6 +463,7 @@ func (c *conn) expire() {
 		if r.state.Load() != stateWaiting {
 			continue // abandoned by its caller: the reader completes and recycles it as usual
 		}
+		silent = silent || c.timeout > 0 && r.seen == reads && now-r.issued >= int64(c.timeout)
 		left := 1
 		if r.vals != nil {
 			left = r.expect - len(r.vals)
@@ -457,7 +474,13 @@ func (c *conn) expire() {
 	}
 	c.arm(next)
 	c.mu.Unlock()
+	if silent && !held {
+		// Not a byte for a whole command timeout: most likely a half-open connection.
+		c.fail(errSilent)
+	}
 }
+
+var errSilent = errors.New("ruvio: no data from the server within the command timeout")
 
 type sinkFuncs struct {
 	value func(Value)
@@ -562,6 +585,9 @@ func (c *conn) roundTrip(ctx context.Context, r *request) (bool, error) {
 // socket read deadline per connection covers every pending request.
 func (c *conn) setDeadline(ctx context.Context, r *request) {
 	r.deadline = 0
+	if c.timeout > 0 {
+		r.seen, r.issued = c.reads.Load(), mono()
+	}
 	if dl, has := ctx.Deadline(); has {
 		if r.deadline = int64(dl.Sub(epoch)); r.deadline <= 0 {
 			r.deadline = 1

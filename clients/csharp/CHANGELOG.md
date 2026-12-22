@@ -4,6 +4,8 @@ Notable changes to the C# packages `Ruvio.Client` and `Ruvio.Client.AspNetCore`,
 
 ## Unreleased
 
+- When a command times out and the server has not sent a byte since it was sent, the client closes the connection (most likely half-open) instead of timing out every later command on it; the calls pending on it fail, and the next one connects again. A blocking command still inside its own wait keeps the connection open, and so does any incoming data (issue #509).
+
 ## 0.5.0 - 2026-11-29
 
 - `ShutdownAsync` sends `SHUTDOWN [SAVE|NOSAVE]`: the server stops like `SIGTERM`; under durability `memory` it refuses without `NOSAVE`.
