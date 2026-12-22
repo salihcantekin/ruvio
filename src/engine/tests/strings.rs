@@ -825,6 +825,35 @@ fn a_full_fill_table_keeps_the_soft_expiry_of_a_value_that_is_still_stored() {
     ));
 }
 
+#[test]
+fn del_during_a_fill_refuses_the_late_fillset() {
+    let mut shard = KvShard::new();
+
+    assert_eq!(fill_get(&mut shard), Some(b"FILL".to_vec()));
+    execute(
+        &mut shard,
+        Command::Del(crate::protocol::Keys::One(owned(b"k"))),
+    );
+    assert_eq!(fill_set(&mut shard, 1), Response::Integer(0));
+    assert!(!shard.contains_key(b"k"));
+    // The deleted marker lets the next reader fill at once, with a new token.
+    assert_eq!(fill_get(&mut shard), Some(b"FILL".to_vec()));
+    assert_eq!(fill_set(&mut shard, 2), Response::Integer(1));
+}
+
+#[test]
+fn a_write_during_a_fill_is_not_overwritten_by_fillset() {
+    let mut shard = KvShard::new();
+
+    assert_eq!(fill_get(&mut shard), Some(b"FILL".to_vec()));
+    shard.set_bytes(b"k", b"newer");
+    assert_eq!(fill_set(&mut shard, 1), Response::Integer(0));
+    assert!(matches!(
+        shard.value_view(b"k"),
+        Ok(Some(view)) if view.to_vec() == b"newer"
+    ));
+}
+
 fn fill_get_waiting(shard: &mut KvShard) -> String {
     let response = execute(
         shard,

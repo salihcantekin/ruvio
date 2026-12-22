@@ -80,6 +80,8 @@ public class Connection implements AutoCloseable {
     private volatile long head;
 
     private volatile long timeoutMillis;
+    /** Socket reads that returned data; written by the reader only. */
+    private volatile long reads;
     private volatile Thread watchdog;
 
     private volatile Throwable closed;
@@ -188,7 +190,9 @@ public class Connection implements AutoCloseable {
      * Turns on the command timeout for futures handed to callers: each request gets a deadline when it is
      * queued (the timeout plus a blocking command's own wait, none for one that waits forever), and one
      * daemon thread per connection fails overdue requests with {@link RuvioException}. The late reply is
-     * still read and dropped, so the connection stays in use. Call once, before the first command.
+     * still read and dropped, so the connection stays in use. When not a single byte has arrived since an
+     * overdue command was sent, and the oldest unanswered command is not a blocking one still inside its
+     * own wait, the connection is closed instead (it is most likely half-open). Call once, before the first command.
      *
      * @param millis the command timeout in milliseconds; 0 or less leaves it off
      */
@@ -209,12 +213,21 @@ public class Connection implements AutoCloseable {
             LockSupport.parkNanos(this, period);
             long now = System.nanoTime();
             long t = tail; // the ring slots below t are published by this volatile read
-            for (long i = head; i < t; i++) {
+            long h = head;
+            Request<?> oldest = h < t ? ring[(int) (h & mask)] : null;
+            boolean held = oldest != null && !oldest.isDone() && (oldest.deadline == 0 || now - oldest.deadline < 0);
+            boolean silent = false;
+            long seen = reads;
+            for (long i = h; i < t; i++) {
                 Request<?> q = ring[(int) (i & mask)];
                 if (q != null && q.deadline != 0 && now - q.deadline >= 0) {
                     q.deadline = 0;
+                    silent |= q.seenReads == seen;
                     q.fail(new RuvioTimeoutException("no reply within " + millis + " ms (command timeout)"));
                 }
+            }
+            if (silent && !held) {
+                fail(new RuvioConnectionException("no data from the server within the command timeout"));
             }
         }
     }
@@ -367,6 +380,7 @@ public class Connection implements AutoCloseable {
         long tm = timeoutMillis;
         if (tm > 0) {
             request.arm(tm);
+            request.seenReads = reads;
         }
         ring[(int) (t & mask)] = request;
         tail = t + 1;
@@ -392,6 +406,7 @@ public class Connection implements AutoCloseable {
         for (int i = 0; i < count; i++) {
             if (tm > 0) {
                 requests[i].arm(tm);
+                requests[i].seenReads = reads;
             }
             ring[(int) ((t + i) & mask)] = requests[i];
             if (kept != null) {
@@ -539,6 +554,9 @@ public class Connection implements AutoCloseable {
                     throw new RuvioConnectionException("connection closed by server");
                 }
                 lim += n;
+                if (n > 0) {
+                    reads = reads + 1;
+                }
                 r.wrap(buf, 0, lim);
                 while (r.pos < lim) {
                     int start = r.pos;
@@ -682,6 +700,34 @@ public class Connection implements AutoCloseable {
         } finally {
             lock.unlock();
         }
+        shutdown(cause);
+    }
+
+    /**
+     * Closes the connection when no reply is owed. The check and the close are one step under the write lock, so
+     * a command being written at that moment is either counted or refused by {@link #begin()}, never cut off.
+     *
+     * @return {@code false} when replies are still owed and the connection was left open
+     */
+    boolean closeIfIdle() {
+        Throwable cause = new RuvioConnectionException("connection closed by client");
+        lock.lock();
+        try {
+            if (closed != null) {
+                return true;
+            }
+            if (tail != head) {
+                return false;
+            }
+            closed = cause;
+        } finally {
+            lock.unlock();
+        }
+        shutdown(cause);
+        return true;
+    }
+
+    private void shutdown(Throwable cause) {
         try {
             // The plain socket first: closing a TLS socket sends a close_notify, which can wait behind a blocked write.
             channel.close();

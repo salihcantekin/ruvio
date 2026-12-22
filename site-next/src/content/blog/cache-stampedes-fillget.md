@@ -34,7 +34,7 @@ FILLGET product:42 5000
 ```
 <!-- clients: cache -->
 
-The `5000` is how long a filler may take. If it crashes halfway, its claim lapses after five seconds and the next caller becomes the filler. The token makes sure that only the caller who was asked to fill can write the value; a late `FILLSET` with an old token answers `0` and changes nothing.
+The `5000` is how long a filler may take. If it crashes halfway, its claim lapses after five seconds and the next caller becomes the filler. The token makes sure that only the caller who was asked to fill can write the value; a late `FILLSET` with an old token answers `0` and changes nothing. The same happens when the key was deleted or given another value while the filler was working, so an invalidated value does not come back.
 
 ## Serving stale while one caller refreshes
 

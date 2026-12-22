@@ -86,8 +86,10 @@ from .errors import (
     TimeoutError,
     WatchError,
     WrongTypeError,
+    is_outage,
     is_transient,
     may_have_run,
+    with_fallback,
 )
 
 __version__ = "0.2.1"
@@ -138,8 +140,10 @@ __all__ = [
     "PendingEntry",
     "PendingSummary",
     "StreamEntry",
+    "is_outage",
     "is_transient",
     "may_have_run",
+    "with_fallback",
     "BusyError",
     "ConnectionError",
     "CrossSlotError",

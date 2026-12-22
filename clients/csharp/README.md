@@ -83,6 +83,8 @@ These commands take a `TimeSpan ttl` that is applied only when the call creates 
 | `AddSortedSetAsync(key, ttl, flags, ...)`, `AddGeoAsync(key, ttl, ...)`, `AddStreamEntryAsync(key, ttl, id, ...)` | `ZADD`, `GEOADD`, `XADD` |
 | `JsonSetAsync(key, path, json, mode, ttl)`, `BloomInsertOptions.Ttl` | `JSON.SET`, `BF.INSERT` |
 
+`AddStreamEntryAsync` and `DeleteStreamEntriesAsync` also take the fields or ids as a list followed by a `CancellationToken`: `await db.AddStreamEntryAsync("events", "*", [("type", "login")], token);`
+
 ```csharp
 long hits = await db.IncrementAsync("rate:ada", TimeSpan.FromSeconds(60)); // the 60 second window starts with the first hit
 await db.AddSortedSetAsync("board:daily", TimeSpan.FromDays(1), SortedSetAddFlags.None, ("ada", 120));

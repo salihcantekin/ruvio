@@ -102,7 +102,9 @@ public sealed class RuvioClientOptions
 
     /// <summary>
     /// How long one command may wait for its reply. On expiry the call throws <see cref="TimeoutException"/>;
-    /// the connection stays in use and the late reply is discarded (a socket write that takes no data for the
+    /// the connection stays in use and the late reply is discarded. If not a byte has arrived since the
+    /// command was sent, and no blocking command is still inside its wait ahead of it, the connection is taken
+    /// for half-open and closed, failing the calls pending on it (a socket write that takes no data for the
     /// whole limit closes the connection instead). One timer per connection enforces it, so it costs
     /// nothing per command. Default 30 seconds; zero (or
     /// <see cref="Timeout.InfiniteTimeSpan"/>) means no limit, so a half-open peer blocks a call until the socket

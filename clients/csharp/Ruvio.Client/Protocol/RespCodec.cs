@@ -446,6 +446,10 @@ internal sealed class RespReader : IDisposable
     private byte[] _buffer = ArrayPool<byte>.Shared.Rent(8192);
     private int _start;
     private int _end;
+    private long _reads;
+
+    /// <summary>How many stream reads have returned data.</summary>
+    internal long Reads => Volatile.Read(ref _reads);
 
     internal RespReader(Stream stream)
     {
@@ -873,6 +877,7 @@ internal sealed class RespReader : IDisposable
             }
 
             _end += read;
+            Volatile.Write(ref _reads, _reads + 1);
         }
     }
 

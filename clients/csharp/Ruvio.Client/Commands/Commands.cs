@@ -1536,6 +1536,22 @@ public sealed partial class RuvioClient
     }
 
     /// <inheritdoc />
+    public ValueTask<string> AddStreamEntryAsync(string key, string id, IReadOnlyList<(string Field, string Value)> fields, CancellationToken cancellationToken = default)
+        => RespRead.RequiredText(ExecuteCommandAsync(StreamCommands.Add(key, id, fields), cancellationToken), "XADD");
+
+    /// <inheritdoc />
+    public ValueTask<string> AddStreamEntryAsync(string key, string id, long maxLength, IReadOnlyList<(string Field, string Value)> fields, CancellationToken cancellationToken = default)
+        => RespRead.RequiredText(ExecuteCommandAsync(StreamCommands.Add(key, id, maxLength, fields), cancellationToken), "XADD");
+
+    /// <inheritdoc />
+    public ValueTask<string> AddStreamEntryAsync(string key, string id, StreamTrim trim, IReadOnlyList<(string Field, string Value)> fields, CancellationToken cancellationToken = default)
+        => RespRead.RequiredText(ExecuteCommandAsync(StreamCommands.Add(key, id, trim, fields), cancellationToken), "XADD");
+
+    /// <inheritdoc />
+    public ValueTask<long> DeleteStreamEntriesAsync(string key, IReadOnlyList<string> ids, CancellationToken cancellationToken = default)
+        => RespRead.Integer(ExecuteCommandAsync(StreamCommands.Delete(key, ids), cancellationToken), "XDEL");
+
+    /// <inheritdoc />
     public ValueTask<long> TrimStreamMinIdAsync(string key, string id, CancellationToken cancellationToken = default)
     {
         return Integer(new RespCommand("XTRIM", key, "MINID", id), cancellationToken);

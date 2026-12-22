@@ -18,7 +18,8 @@ Example:
 """
 
 from .._cluster import ReadPolicy
+from ._fallback import with_fallback
 from .client import Lock, Pipeline, PubSub, Ruvio
 from .cluster import ClusterRuvio
 
-__all__ = ["Ruvio", "ClusterRuvio", "ReadPolicy", "Pipeline", "PubSub", "Lock"]
+__all__ = ["Ruvio", "ClusterRuvio", "ReadPolicy", "Pipeline", "PubSub", "Lock", "with_fallback"]

@@ -106,6 +106,26 @@ let visits = loop {
 
 For a read, `is_transient()` alone is enough.
 
+### Fallback when Ruvio is unreachable
+
+`with_fallback(call, fallback)` runs the call and, only when it fails because of an outage, runs your fallback with that error. An
+outage is a connection that failed or closed, a timeout, or the replies `LOADING`, `MASTERDOWN` and `CLUSTERDOWN`
+(`Error::is_outage` tests it). Every other error, such as `WRONGTYPE`, reaches you as before. It is narrower than "transient":
+`TRYAGAIN`, `READONLY` and `NOREPLICAS` come from a server that is there.
+
+```rust
+let name = with_fallback(
+    || client.get_string("user:1:name"),
+    |error| {
+        eprintln!("Ruvio is away: {error}");
+        Ok(load_name_from_database())
+    },
+)?;
+```
+
+A write that timed out or lost its connection may already have run on the server, so a fallback that writes the same
+data elsewhere can apply it twice.
+
 ### Following a failover
 
 With two or more seeds a standalone client finds the primary again after a failover. On a reconnect it asks the seeds `ROLE` and connects to the one that answers `master` (a replica's reported primary is tried too); if none does it falls back to the first seed that answers. When a command is answered `READONLY` (the node was demoted) it does the same and sends that command once more to the new primary (the node that answered is skipped only while it still says `master`; once it says it is a replica, a later round takes it when it is promoted): `READONLY` is sent before the command runs, so the retry cannot apply it twice. It is not sent again inside a transaction the client opened, or in a pipeline, and a second `READONLY` is returned. The rounds wait with the reconnect backoff (`max_reconnect_attempts`, `reconnect_base_delay`, `reconnect_max_delay`); with `reconnect: false` there is one round. Nothing is sent while the connection is healthy, and a single address behaves as before. `ClientOptions::follow_primary = false` turns it off.

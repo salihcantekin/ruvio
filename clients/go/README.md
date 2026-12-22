@@ -212,6 +212,29 @@ for attempt := 0; ; attempt++ {
 
 For a read, `IsTransient` alone is enough.
 
+### Fallback when Ruvio is unreachable
+
+`ruvio.WithFallback(ctx, call, fallback)` runs the call and, only when it fails because of an outage, runs your fallback with that error. An
+outage is a connection that failed or closed, a timeout, or the replies `LOADING`, `MASTERDOWN` and `CLUSTERDOWN`
+(`ruvio.IsOutage` tests it). Every other error, such as `WRONGTYPE`, reaches you as before. It is narrower than "transient":
+`TRYAGAIN`, `READONLY` and `NOREPLICAS` come from a server that is there.
+
+```go
+name, err := ruvio.WithFallback(ctx,
+	func(ctx context.Context) (string, error) {
+		value, _, err := client.Get(ctx, "user:1:name")
+		return value, err
+	},
+	func(ctx context.Context, cause error) (string, error) {
+		log.Printf("Ruvio is away: %v", cause)
+		return loadName(ctx)
+	})
+```
+
+A write that timed out or lost its connection may already have run on the server, so a fallback that writes the same
+data elsewhere can apply it twice.
+A cancelled `ctx` never runs the fallback. An expired deadline counts as a timeout; give the fallback its own context then.
+
 ### Following a failover
 
 With two or more `Seeds` a standalone client finds the primary again after a failover. After

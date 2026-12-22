@@ -2527,6 +2527,14 @@ public partial interface IRuvioClient
     /// </example>
     ValueTask<string> AddStreamEntryAsync(string key, string id, params (string Field, string Value)[] fields);
 
+    /// <summary>Like <see cref="AddStreamEntryAsync(string, string, ValueTuple{string, string}[])"/>, with a cancellation token.</summary>
+    /// <param name="key">The key.</param>
+    /// <param name="id">Entry id: <c>*</c>, <c>ms-*</c> or explicit <c>ms-seq</c>.</param>
+    /// <param name="fields">The field/value pairs of the entry; at least one.</param>
+    /// <param name="cancellationToken">Abandons the wait for the reply with an <see cref="OperationCanceledException"/>. A command that was already sent still runs on the server.</param>
+    ValueTask<string> AddStreamEntryAsync(string key, string id, IReadOnlyList<(string Field, string Value)> fields, CancellationToken cancellationToken = default)
+        => RespRead.RequiredText(ExecuteAsync(StreamCommands.Add(key, id, fields).AsList(), cancellationToken), "XADD");
+
     /// <summary>
     /// Sends <c>XADD key DELAY ms ...</c> (Ruvio extension): appends an entry that consumer groups cannot read until the delay has passed. Use it for scheduled or retried work.
     /// </summary>
@@ -2559,6 +2567,15 @@ public partial interface IRuvioClient
     /// </example>
     ValueTask<string> AddStreamEntryAsync(string key, string id, long maxLength, params (string Field, string Value)[] fields);
 
+    /// <summary>Like <see cref="AddStreamEntryAsync(string, string, long, ValueTuple{string, string}[])"/>, with a cancellation token.</summary>
+    /// <param name="key">The key.</param>
+    /// <param name="id">Entry id: <c>*</c>, <c>ms-*</c> or explicit <c>ms-seq</c>.</param>
+    /// <param name="maxLength">Keep at most this many entries (<c>MAXLEN</c>).</param>
+    /// <param name="fields">The field/value pairs of the entry; at least one.</param>
+    /// <param name="cancellationToken">Abandons the wait for the reply with an <see cref="OperationCanceledException"/>. A command that was already sent still runs on the server.</param>
+    ValueTask<string> AddStreamEntryAsync(string key, string id, long maxLength, IReadOnlyList<(string Field, string Value)> fields, CancellationToken cancellationToken = default)
+        => RespRead.RequiredText(ExecuteAsync(StreamCommands.Add(key, id, maxLength, fields).AsList(), cancellationToken), "XADD");
+
     /// <summary>
     /// Sends <c>XADD key MAXLEN|MINID [=|~] threshold id ...</c> with a typed <see cref="StreamTrim"/>: appends an entry and trims the stream in the same command.
     /// </summary>
@@ -2588,6 +2605,15 @@ public partial interface IRuvioClient
 
         return RespRead.RequiredText(ExecuteAsync(arguments, CancellationToken.None), "XADD");
     }
+
+    /// <summary>Like <see cref="AddStreamEntryAsync(string, string, StreamTrim, ValueTuple{string, string}[])"/>, with a cancellation token.</summary>
+    /// <param name="key">The key.</param>
+    /// <param name="id">Entry id: <c>*</c>, <c>ms-*</c> or explicit <c>ms-seq</c>.</param>
+    /// <param name="trim">The trim rule.</param>
+    /// <param name="fields">The field/value pairs of the entry; at least one.</param>
+    /// <param name="cancellationToken">Abandons the wait for the reply with an <see cref="OperationCanceledException"/>. A command that was already sent still runs on the server.</param>
+    ValueTask<string> AddStreamEntryAsync(string key, string id, StreamTrim trim, IReadOnlyList<(string Field, string Value)> fields, CancellationToken cancellationToken = default)
+        => RespRead.RequiredText(ExecuteAsync(StreamCommands.Add(key, id, trim, fields).AsList(), cancellationToken), "XADD");
 
     /// <summary>Sends <c>XLEN</c>.</summary>
     /// <param name="key">The key.</param>
@@ -2708,6 +2734,13 @@ public partial interface IRuvioClient
     /// </code>
     /// </example>
     ValueTask<long> DeleteStreamEntriesAsync(string key, params string[] ids);
+
+    /// <summary>Like <see cref="DeleteStreamEntriesAsync(string, string[])"/>, with a cancellation token.</summary>
+    /// <param name="key">The key.</param>
+    /// <param name="ids">The ids of the entries to delete.</param>
+    /// <param name="cancellationToken">Abandons the wait for the reply with an <see cref="OperationCanceledException"/>. A command that was already sent still runs on the server.</param>
+    ValueTask<long> DeleteStreamEntriesAsync(string key, IReadOnlyList<string> ids, CancellationToken cancellationToken = default)
+        => RespRead.Integer(ExecuteAsync(StreamCommands.Delete(key, ids).AsList(), cancellationToken), "XDEL");
 
     /// <summary>Sends <c>XTRIM key MINID id</c>: removes entries with an id below <paramref name="id"/>.</summary>
     /// <param name="key">The key.</param>
