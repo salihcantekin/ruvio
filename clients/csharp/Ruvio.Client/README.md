@@ -715,6 +715,28 @@ pieces for that:
   Its `StateChanged` event reports each change (previous and new state, and how long an opened circuit stays open)
   outside the breaker's lock; a throwing handler is ignored. Changes are also counted in `ruvio_client_circuit_transitions`.
 
+To run something else during an outage, call `ExecuteAsync`. It runs the call, feeds the circuit breaker when one is
+configured, and runs the fallback only for an outage (including an open circuit, where Ruvio is not called at all).
+`WRONGTYPE` and other errors, and your own cancellation, still propagate. `Mode` is not read: passing a fallback is the
+choice.
+
+```csharp
+var outage = new RuvioOutageOptions
+{
+    CircuitBreaker = new RuvioCircuitBreakerOptions { FailureThreshold = 5, BreakDuration = TimeSpan.FromSeconds(30) },
+};
+
+string? name = await outage.ExecuteAsync(
+    token => client.GetStringAsync("user:1:name", token),
+    async (error, token) => await database.LoadNameAsync(1, token),
+    cancellationToken);
+```
+
+A write that timed out or lost its connection may already have run on the server, so a fallback that writes the same
+data elsewhere can apply it twice.
+
+The pieces can also be used one by one:
+
 ```csharp
 var outage = new RuvioOutageOptions(RuvioOutageMode.FailOpen)
 {

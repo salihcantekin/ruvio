@@ -4,6 +4,8 @@ Notable changes to the C# packages `Ruvio.Client` and `Ruvio.Client.AspNetCore`,
 
 ## Unreleased
 
+- `RuvioOutageOptions.ExecuteAsync(call, fallback, token)`; it uses the circuit breaker when one is configured and also treats an open circuit as an outage. Runs the fallback only when Ruvio is unreachable or not serving (failed or closed connection, timeout, `LOADING`, `MASTERDOWN`, `CLUSTERDOWN`); other errors propagate as before. Nothing changes for existing calls (issue #510).
+
 ## 0.5.0 - 2026-11-29
 
 - `ShutdownAsync` sends `SHUTDOWN [SAVE|NOSAVE]`: the server stops like `SIGTERM`; under durability `memory` it refuses without `NOSAVE`.
