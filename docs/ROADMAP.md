@@ -347,8 +347,8 @@ slows a command or raises RSS for the same data does not land.
 
 - [ ] All `P0` standalone, persistence, integrity, expiration, memory, security,
   and packaging items are complete.
-  Remaining hardware-only P0s: full-disk and permission fault injection, and a
-  24-hour soak, and the repeated string soak in Milestone 3. The Cherry EPYC
+  Remaining hardware-only P0s: full-disk and permission fault injection, a
+  24-hour soak that passes, and the repeated string soak in Milestone 3. The Cherry EPYC
   `kill -9` SET harness and the single-host performance record are in
   [the bare-metal record](evidence/2026-09-28-bare-metal.md). See
   [RELEASE_EVIDENCE](RELEASE_EVIDENCE.md).
@@ -357,7 +357,10 @@ slows a command or raises RSS for the same data does not land.
 - [ ] Twenty-four-hour mixed-workload soak passes with bounded memory.
   A first 23-hour run on Azure did not pass: memory of the data nodes kept growing after the
   faults ended and five failovers had no injected cause
-  ([record](evidence/2026-11-28-azure-24h-soak.md)). Open until a run passes.
+  ([record](evidence/2026-11-28-azure-24h-soak.md)). A second run did not pass either: 14 of 19
+  criteria passed with no `durable` anomaly, four failed (four service stops of unverified origin,
+  memory growth in two processes) and the lock check did not run
+  ([record](evidence/2026-12-23-azure-24h-soak.md)). Open until a run passes.
 - [ ] Performance is measured on bare-metal Linux and published without
   cherry-picked runs.
 

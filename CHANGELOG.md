@@ -4,6 +4,8 @@ Notable changes to the Ruvio server (`ruvio`, `ruvio-ctl`, the Docker image and 
 
 ## Unreleased
 
+- Documentation: the record of the second 23-hour Azure soak (`docs/evidence/2026-12-23-azure-24h-soak.md`), which did not pass either (14 of 19 criteria), and the testing page, the evidence index, the roadmap and the release evidence updated to match.
+
 - Fixed: `FILLSET` could bring back an invalidated value. After `FILLGET` handed out a token, a `DEL` (or `UNLINK`, `GETDEL`) of the key left the token valid, so the filler's older value was stored afterwards. Those commands now end the token, also for a missing key, and `FILLSET` answers `0` as well when another value was written to the key since `FILLGET`. A value that merely expired during a stale refresh does not refuse the fill. Until the first `FILLGET`, a delete pays one test; other writes are unchanged.
 
 ## 0.5.0 - 2026-11-29

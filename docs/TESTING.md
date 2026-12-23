@@ -183,7 +183,12 @@ of twelve kinds, 55.9 million acknowledged operations) did not pass: 13 of 19 cr
 anomalies around one failover, five failovers outside a fault window, memory of the data nodes
 still growing 9 to 21 MiB an hour after the faults ended, one slow p99 after a coordinator leader
 kill, 549 unexplained unknown outcomes) and the Porcupine check did not finish; see
-[the record](evidence/2026-11-28-azure-24h-soak.md). The results are on the
+[the record](evidence/2026-11-28-azure-24h-soak.md). A second 23-hour run after the fixes
+(80 faults, 56.0 million operations) did not pass either: 14 of 19 criteria passed (no `durable`
+anomaly, no slot-move anomaly, every fault healed within 7.6 s of its end, no crash), four failed
+(four clean service stops by systemd whose origin is not verified, with two failovers and 859
+unknown outcomes around them; memory growing in two of nine processes) and the lock
+linearizability check did not run; see [the record](evidence/2026-12-23-azure-24h-soak.md). The results are on the
 [long-run tests](https://ruviodb.com/testing/) page.
 
 ## Long model-check sessions
