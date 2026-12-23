@@ -15,6 +15,27 @@ export type LongRun = {
 
 export const longRuns: LongRun[] = [
   {
+    date: "2026-12-22",
+    title: "A second twenty-three hours of load and failures",
+    environment: "Azure, 3 nodes (4 vCPU, 16 GB, one 1 TB Premium SSD each) and a load machine (8 vCPU)",
+    duration: "23 hours of load with 80 faults of twelve kinds; the first 2 and the last 3 hours had none",
+    outcome: "mixed",
+    tested: [
+      "56 million counter, list and register operations in three modes, plus locks, semaphores, transfers and idempotent requests, every one recorded and checked at the end",
+      "A background load of six processes over a key space of a million keys",
+      "80 faults of twelve kinds: primary, replica and coordinator leader killed, a replica frozen, a whole machine killed or cut off the network, network delay and loss, the coordinator leader partitioned, slots moved between groups, and every data process killed and restarted",
+      "19 pass or fail checks; 14 passed, 4 failed and 1 was not measured",
+    ],
+    result: [
+      "Passed: no acknowledged write lost or read stale in the mode that waits for both replicas (23.7 million operations), none lost after the three full restarts, no slot-move anomaly, every fault healed within 7.6 seconds of its end (a slot move within 20), no crash message in any log, memory of the coordinators, descriptors, write-ahead log and Raft log bounded",
+      "Writes lost or read stale in the weaker modes (186 lost, 41 stale) all fall inside the windows of a machine cut off the network or a primary killed, as documented for those modes",
+      "Failed: four clean service stops by systemd on three machines (cause not verified), two failovers and 859 operations with an unknown outcome outside the fault windows, which follow them in time but were not matched one by one",
+      "Failed: the memory of two of the six data processes kept growing in the last hours; the cause is not known. The first run showed this on three",
+      "Environment: 4 disk stalls of the virtual machines (30.6 seconds in all, longest 14.8), no CPU steal, the data disks used at most 22 % of their I/O limit",
+      "Not measured: whether every lock is linearizable, the checker was not installed on the load machine. The run did not pass",
+    ],
+  },
+  {
     date: "2026-11-27",
     title: "Twenty-three hours of load and failures",
     environment: "Azure, 3 nodes (4 vCPU, 16 GB, one 1 TB Premium SSD each) and a load machine (8 vCPU)",
