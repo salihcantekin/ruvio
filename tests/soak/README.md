@@ -93,6 +93,7 @@ today.
 | `info.jsonl` | `full_info_every` samples | The whole `INFO` of every process |
 | `hosts.jsonl` | `metrics_interval_s` | Per VM: load, free memory and disk, network bytes, chrony offset; the controller's own CPU |
 | `logs/hostN-role.log` | `log_interval_s` (3600) | Each process's journal, with panic, ERROR and WARN counts in `status.json` |
+| `logs/hostN-system.log` | end | The machine's own journal without the Ruvio processes, the package upgrade logs and the installed versions (SSH runs only) |
 | `findings.jsonl`, `check.json` | end | Every anomaly with its time and key; `check.json` ties each to the fault window it fell in (`attribution`) |
 | `report.json`, `report.md` | end | `run.py report`: the readiness criteria below, each `pass`, `fail` or `not_measured` |
 
@@ -187,13 +188,15 @@ the primitives that make a correctness promise, in both profiles, under the same
 
 | Workload | What the check says |
 | --- | --- |
-| `LEASE`, `SEMAPHORE` + `RELEASE` | tokens never repeat and grow across grants that do not overlap; no grant lands while a holder certainly holds a full lock; the history of every lock key is linearizable (Porcupine) |
+| `LEASE`, `SEMAPHORE` + `RELEASE` | tokens never repeat and grow across grants that do not overlap; no grant lands while a holder certainly holds a full lock; the history of every lock key is linearizable |
 | `TRANSFER` between accounts of one slot | the final balances add up to what was put in; no balance below 0; each account ends within what its acknowledged and unknown transfers allow |
 | `IDEM BEGIN` raced by several workers | one `acquired` per request, one effect per request, a `completed` answer replays the completed result |
 
 `python3 tests/soak/run.py check-primitives history.jsonl` repeats the check on a recorded history.
 The rule checks are Python (`ruvio_soak/primitives_check.py`); the linearizability check is the Go
-program in [`porcupine/`](porcupine) (`go run . history.jsonl`, needs Go and the Porcupine module).
+program in [`porcupine/`](porcupine) (`go run . 120 history.jsonl`, needs Go). It follows every state a
+lock key can be in through the history, so a 23 hour run takes about a minute; `go test ./...` there
+compares it with the general Porcupine checker on 20,000 small random histories.
 Without Go the check is reported as not run, which is a `warn`, never a pass. The model assumes a
 holder that never released expires at its time to live at the earliest; it may miss a violation but
 never reports one that did not happen. Violations that no failover can explain (a changed sum, a

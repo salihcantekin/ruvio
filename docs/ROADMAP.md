@@ -358,8 +358,8 @@ slows a command or raises RSS for the same data does not land.
   A first 23-hour run on Azure did not pass: memory of the data nodes kept growing after the
   faults ended and five failovers had no injected cause
   ([record](evidence/2026-11-28-azure-24h-soak.md)). A second run did not pass either: of 19
-  criteria 14 passed (no `durable` anomaly), 4 failed ( four failed (four service stops of unverified origin,
-  memory growth in two processes) and the lock check did not run
+  criteria 14 passed (no `durable` anomaly), 4 failed (four service stops, since traced to Ubuntu's automatic update on the test
+  machines, and what followed them; memory growth in two processes) and the lock check did not run
   ([record](evidence/2026-12-23-azure-24h-soak.md)). Open until a run passes.
 - [ ] Performance is measured on bare-metal Linux and published without
   cherry-picked runs.

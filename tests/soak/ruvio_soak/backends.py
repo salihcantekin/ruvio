@@ -449,6 +449,22 @@ class SshBackend:
         except RuntimeError as error:
             return f"(journalctl failed: {error})\n"
 
+    def system_log(self, host: int, since: float) -> str:
+        """What the machine itself did: its whole journal except the Ruvio units, and the package
+        logs. It names whoever stopped a service that the run did not stop."""
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(since))
+        try:
+            return self.run(
+                self.cluster.hosts[host],
+                f"sudo journalctl -q -o short-iso-precise --utc --since {shlex.quote(stamp + ' UTC')} --no-pager"
+                " | grep -v ' ruvio\\[' | tail -n 200000; "
+                "for f in /var/log/apt/history.log /var/log/unattended-upgrades/*.log; do "
+                'sudo test -f "$f" && echo "== $f" && sudo cat "$f"; done; '
+                "echo '== packages'; dpkg-query -W; uname -a",
+            )
+        except RuntimeError as error:
+            return f"(system log failed: {error})\n"
+
     def partition_coordinator(self, host: int, seconds: int) -> None:
         """Cuts the coordinator of `host` from the other coordinators only (the Raft port); the
         data nodes and the controller still reach it, and it still reaches the data nodes."""

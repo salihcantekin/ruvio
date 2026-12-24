@@ -22,10 +22,7 @@ import (
 	"os"
 	"sort"
 	"strconv"
-	"strings"
 	"time"
-
-	"github.com/anishathalye/porcupine"
 )
 
 type entry struct {
@@ -58,124 +55,6 @@ type op struct {
 	typ        string
 	ttlNs      int64
 }
-
-// state is "last|token,token|phantoms".
-type state struct {
-	last     int64
-	held     []int64
-	phantoms int
-}
-
-func decode(s interface{}) state {
-	parts := strings.Split(s.(string), "|")
-	st := state{}
-	st.last, _ = strconv.ParseInt(parts[0], 10, 64)
-	if parts[1] != "" {
-		for _, t := range strings.Split(parts[1], ",") {
-			v, _ := strconv.ParseInt(t, 10, 64)
-			st.held = append(st.held, v)
-		}
-	}
-	st.phantoms, _ = strconv.Atoi(parts[2])
-	return st
-}
-
-func (st state) encode() string {
-	sort.Slice(st.held, func(i, j int) bool { return st.held[i] < st.held[j] })
-	strs := make([]string, len(st.held))
-	for i, v := range st.held {
-		strs[i] = strconv.FormatInt(v, 10)
-	}
-	return fmt.Sprintf("%d|%s|%d", st.last, strings.Join(strs, ","), st.phantoms)
-}
-
-func (st state) index(token int64) int {
-	for i, v := range st.held {
-		if v == token {
-			return i
-		}
-	}
-	return -1
-}
-
-func (st state) without(token int64) state {
-	next := state{last: st.last, phantoms: st.phantoms}
-	for _, v := range st.held {
-		if v != token {
-			next.held = append(next.held, v)
-		}
-	}
-	return next
-}
-
-func (st state) with(token int64) state {
-	next := state{last: st.last, phantoms: st.phantoms, held: append(append([]int64{}, st.held...), token)}
-	if token > next.last {
-		next.last = token
-	}
-	return next
-}
-
-func step(s, i, o interface{}) []interface{} {
-	st, in, out := decode(s), i.(input), o.(output)
-	holders := len(st.held) + st.phantoms
-	switch in.Kind {
-	case "grant":
-		if out.Unknown {
-			// Not applied, or applied with a token nobody saw.
-			next := st
-			next.phantoms++
-			return []interface{}{st.encode(), next.encode()}
-		}
-		if out.Token == 0 {
-			if holders >= in.Max {
-				return []interface{}{st.encode()}
-			}
-			return nil
-		}
-		if holders < in.Max && out.Token > st.last {
-			return []interface{}{st.with(out.Token).encode()}
-		}
-		return nil
-	case "release":
-		held := st.index(in.Token) >= 0
-		if out.Unknown {
-			if held {
-				return []interface{}{st.encode(), st.without(in.Token).encode()}
-			}
-			return []interface{}{st.encode()}
-		}
-		if out.Ret == 1 && held {
-			return []interface{}{st.without(in.Token).encode()}
-		}
-		if out.Ret == 0 && !held {
-			return []interface{}{st.encode()}
-		}
-		return nil
-	case "expire":
-		if in.Token == 0 {
-			if st.phantoms > 0 {
-				next := st
-				next.phantoms--
-				return []interface{}{st.encode(), next.encode()}
-			}
-			return []interface{}{st.encode()}
-		}
-		if st.index(in.Token) >= 0 {
-			return []interface{}{st.encode(), st.without(in.Token).encode()}
-		}
-		return []interface{}{st.encode()}
-	}
-	return nil
-}
-
-var nondeterministic = porcupine.NondeterministicModel{
-	Init:  func() []interface{} { return []interface{}{"0||0"} },
-	Step:  step,
-	Equal: func(a, b interface{}) bool { return a.(string) == b.(string) },
-}
-
-var model = nondeterministic.ToModel()
 
 func asInt(raw json.RawMessage) (int64, bool) {
 	var v *int64
@@ -265,37 +144,12 @@ func check(perKey map[string][]*op, timeout time.Duration) {
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		var history []porcupine.Operation
-		client := map[string]int{}
-		id := func(name string) int {
-			if _, ok := client[name]; !ok {
-				client[name] = len(client)
-			}
-			return client[name]
-		}
-		for _, o := range perKey[key] {
-			if o.typ == "fail" {
-				continue // certainly not applied
-			}
-			history = append(history, porcupine.Operation{ClientId: id(o.client), Input: o.in, Call: o.start, Output: o.out, Return: o.end})
-			if o.in.Kind == "grant" {
-				token := o.out.Token
-				if o.typ != "ok" {
-					token = 0
-				}
-				if o.typ != "ok" || token != 0 {
-					history = append(history, porcupine.Operation{
-						ClientId: id("expiry"), Input: input{Kind: "expire", Token: token}, Call: o.start + o.ttlNs,
-						Output: output{}, Return: math.MaxInt64,
-					})
-				}
-			}
-		}
-		switch porcupine.CheckOperationsTimeout(model, history, timeout) {
-		case porcupine.Illegal:
-			illegal = append(illegal, key)
-		case porcupine.Unknown:
+		legal, decided := linearizable(perKey[key], time.Now().Add(timeout))
+		switch {
+		case !decided:
 			unknown = append(unknown, key)
+		case !legal:
+			illegal = append(illegal, key)
 		}
 	}
 	result["keys"], result["illegal"], result["unknown"] = len(keys), illegal, unknown

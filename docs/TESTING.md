@@ -188,7 +188,7 @@ kill, 549 unexplained unknown outcomes) and the Porcupine check did not finish; 
 anomaly, no slot-move anomaly, every fault healed within 7.6 s of its end, no crash), four failed
 (four clean service stops by systemd whose origin is not verified, with two failovers and 859
 unknown outcomes around them; memory growing in two of nine processes) and 1 was not measured
-(the lock linearizability check did not run); see [the record](evidence/2026-12-23-azure-24h-soak.md). The results are on the
+(the lock linearizability check did not run); see [the record](evidence/2026-12-23-azure-24h-soak.md). Later work showed that the service stops and the two failovers came from Ubuntu's automatic update on the test machines, and fixed a fault of Ruvio behind about half of the unknown outcomes; unknown outcomes and memory growth are not measured again yet. The results are on the
 [long-run tests](https://ruviodb.com/testing/) page.
 
 ## Long model-check sessions
