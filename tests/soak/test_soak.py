@@ -508,6 +508,38 @@ class LongRunPieces(unittest.TestCase):
         self.assertEqual(memory["status"], "pass", memory)
         self.assertEqual(disk["status"], "pass", disk)
 
+    def restarted_node(self, restart, climb_until, step=0, end=30000):
+        """Criterion 13 for one node that restarted at `restart`: its memory per charged byte
+        climbs until `climb_until` and is flat (plus `step`) after it."""
+        from ruvio_soak import report
+
+        def sample(t):
+            climb = 20 * max(0, min(t, climb_until) - restart)
+            return {"t": t, "process": "host0-g1", "rss_anon_kib": 200_000 + climb + (step if t >= restart else 0),
+                    "charged_memory_bytes": str(100_000 * 1024), "cpu_ticks": t if t < restart else t - restart}
+        with tempfile.TemporaryDirectory() as directory:
+            self.report_run(Path(directory), [sample(t) for t in range(0, end, 60)])
+            run = report.Run(Path(directory), settle_s=3600)
+            run.quiet_a, run.quiet_b = (3600, 7200), (end - 7800, end)
+            return report._memory(run)
+
+    def test_a_node_restarted_shortly_before_the_last_window_is_not_measured(self):
+        memory = self.restarted_node(restart=20000, climb_until=20900)
+        self.assertEqual(memory["status"], "not_measured", memory)
+        self.assertEqual(memory["value"], {"host0-g1": "not_judged"})
+        self.assertIn("restarted at 05:34", memory["details"]["host0-g1"]["reason"])
+
+    def test_a_node_restarted_shortly_before_the_last_window_still_fails_on_its_level(self):
+        memory = self.restarted_node(restart=20000, climb_until=20000, step=60_000)
+        self.assertEqual(memory["status"], "fail", memory)
+
+    def test_a_restarted_node_is_judged_once_it_settled(self):
+        # Restarted at 12000: judged from 22800, 7200 s before the end.
+        settled = self.restarted_node(restart=12000, climb_until=12900)
+        self.assertEqual(settled["status"], "pass", settled)
+        climbing = self.restarted_node(restart=29000 - 17000, climb_until=30000)
+        self.assertEqual(climbing["status"], "fail", climbing)
+
     def test_hot_tags_land_in_the_moved_range_and_differ(self):
         from ruvio_soak import workload
         from ruvio_soak.resp import key_slot

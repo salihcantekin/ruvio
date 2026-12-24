@@ -600,3 +600,30 @@ fn physical_memory_accounting_retains_passively_expired_entries() {
     assert_eq!(shard.memory_usage().entries, 1);
     assert_eq!(shard.get(b"key"), Some(&b"new"[..]));
 }
+
+#[test]
+fn a_stream_is_charged_for_its_object() {
+    let mut shard = KvShard::new();
+    let mut twin = crate::stream::StreamValue::new();
+    let empty = shard.memory_usage();
+
+    for sequence in 0..3 {
+        let fields = [(b"field", b"value")];
+
+        shard.stream_append(b"s", 1, sequence, &fields).unwrap();
+        twin.append(1, sequence, &fields).unwrap();
+    }
+
+    // Room for four blocks, though the stream has one.
+    assert!(twin.collection_bytes() >= 4 * 64);
+
+    let object = crate::memory::alloc_size(size_of::<crate::stream::StreamValue>());
+    let slot = crate::index::OBJECT_SLOT;
+
+    assert_eq!(
+        shard.memory_usage().delta_from(empty).collection_bytes,
+        (twin.collection_bytes() + object + slot) as i128
+    );
+    assert!(shard.delete(b"s"));
+    assert_eq!(shard.memory_usage().collection_bytes, 0);
+}

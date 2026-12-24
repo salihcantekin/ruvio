@@ -36,7 +36,7 @@ and the number of connections by `max_global` and `max_per_ip`; see
   allocations. Sorted-set members are charged for both owned indexes because
   the current representation stores two copies.
 - `collection_bytes`: capacities and estimated node/index storage owned by
-  lists, sets, hashes, and sorted sets. Compact hashes charge vector capacity;
+  lists, sets, hashes, sorted sets and streams. Compact hashes charge vector capacity;
   promoted hashes charge table capacity.
 - `index_bytes`: the primary key index capacity, including its inline key and
   entry slots. The default hash index charges every allocated bucket, so

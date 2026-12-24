@@ -2050,7 +2050,12 @@ impl EntryCharge {
             Value::SortedSet(set) => (set.payload_bytes, set.collection_overhead()),
 
             Value::BloomFilter(filter) => (filter.payload_bytes(), boxed::<BloomFilter>()),
-            Value::Stream(stream) => (stream.payload_bytes(), stream.collection_bytes()),
+            Value::Stream(stream) => (
+                stream.payload_bytes(),
+                stream
+                    .collection_bytes()
+                    .saturating_add(boxed::<crate::stream::StreamValue>()),
+            ),
             Value::Lease(_) => (16, boxed::<LeaseValue>()),
             Value::Limit(_) => (8, boxed::<LimitValue>()),
             Value::Semaphore(semaphore) => (

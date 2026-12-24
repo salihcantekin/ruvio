@@ -344,7 +344,7 @@ def evaluate(run: Run) -> dict:
     # 13-16: resources
     memory = _memory(run)
     criterion(results, 13, "no memory growth: data nodes and coordinators", memory["status"], memory.get("value"),
-              "anon B <= 1.1 x A (+2 MiB) or anon/data ratio B <= 1.1 x A; in B the anon/data ratio rises < 2 %/h (data nodes) or anon < 512 KiB/h (coordinator); a coordinator is judged from 45 min after its last leader change, and not judged when < 60 min of window B are left",
+              "anon B <= 1.1 x A (+2 MiB) or anon/data ratio B <= 1.1 x A; in B the anon/data ratio rises < 2 %/h (data nodes) or anon < 512 KiB/h (coordinator); a coordinator is judged from 45 min after its last leader change, and not judged when < 60 min of window B are left; a data node's slope is judged from 3 h after its last restart, and the criterion is not measured when < 60 min of window B are left for one",
               memory.get("details"))
     fds = _flat(run, "fds_internal", 5)
     clients = _flat(run, "connected_clients_n", 50)
@@ -766,6 +766,26 @@ def _leader_changes(run: Run) -> dict[str, float]:
 
 LEADER_SETTLE_S = 45 * 60
 LEADER_MIN_B_S = 60 * 60
+# In both 23-hour Azure runs the memory a restarted data node held beyond its charged bytes
+# grew by a median of 13-17 MiB in each of its first two hours and by about 2-5 MiB an hour
+# from the fourth: freed blocks the allocator keeps, not data. Its slope counts from here.
+RESTART_SETTLE_S = 3 * 60 * 60
+RESTART_MIN_B_S = 60 * 60
+
+
+def _restarts(run: Run) -> dict[str, float]:
+    """Per data node, the epoch second of the first sample after its last restart (its CPU
+    time went back; absent when it never restarted)."""
+    last: dict[str, float] = {}
+    restarted: dict[str, float] = {}
+    for m in sorted((m for m in run.metrics if not m["process"].endswith("coordinator")), key=lambda m: m["t"]):
+        process, ticks = m["process"], number(m.get("cpu_ticks"))
+        if ticks is None:
+            continue
+        if process in last and ticks < last[process]:
+            restarted[process] = m["t"]
+        last[process] = ticks
+    return restarted
 
 
 def _memory(run: Run) -> dict:
@@ -779,8 +799,9 @@ def _memory(run: Run) -> dict:
     b_overhead = overhead_series(run.metrics, run.quiet_b)
     if not a_anon or not b_anon:
         return {"status": "not_measured", "details": "no anonymous memory samples"}
-    details, failed = {}, False
+    details, failed, unjudged = {}, False, False
     leader_since = _leader_changes(run)
+    restarted = _restarts(run)
     for process in sorted(set(a_anon) & set(b_anon)):
         a, b = statistics.mean(a_anon[process]), statistics.mean(b_anon[process])
         entry = {"anon_a_kib": round(a), "anon_b_kib": round(b), "slope_b_kib_h": None}
@@ -816,7 +837,21 @@ def _memory(run: Run) -> dict:
         # Data nodes: once the server counts its data, the slope of memory per byte of data
         # (at most 2 % of the ratio per hour); otherwise the absolute slope.
         overhead = b_overhead.get(process, [])
-        if len(overhead) >= 3:
+        young = False
+        if process in restarted:
+            entry["restarted_at"] = round(restarted[process], 1)
+            since = restarted[process] + RESTART_SETTLE_S
+            if since > run.quiet_b[0]:
+                overhead = [(t, v) for t, v in overhead if t >= since]
+                b_series[process] = [(t, v) for t, v in b_series.get(process, []) if t >= since]
+                young = run.quiet_b[1] - since < RESTART_MIN_B_S
+        if young:
+            # Only the slope is left out: a level above window A's still fails. Without a
+            # slope there is no pass either, so the criterion ends as not measured.
+            climbing = False
+            entry["reason"] = (f"restarted at {time.strftime('%H:%M', time.gmtime(restarted[process]))}, "
+                               "< 60 min of window B left after 3 h: slope not judged")
+        elif len(overhead) >= 3:
             s = slope(overhead)
             mean = statistics.mean(v for _, v in overhead)
             entry["overhead_slope_per_h"] = None if s is None else round(s, 4)
@@ -826,10 +861,11 @@ def _memory(run: Run) -> dict:
             entry["slope_b_kib_h"] = None if s is None else round(s, 1)
             limit = 512 if process.endswith("coordinator") else 1024
             climbing = s is not None and s > limit
-        entry["status"] = "fail" if grew or climbing else "pass"
+        entry["status"] = "fail" if grew or climbing else "not_judged" if young else "pass"
         failed = failed or grew or climbing
+        unjudged = unjudged or young
         details[process] = entry
-    return {"status": "fail" if failed else "pass", "value": {p: d["status"] for p, d in details.items()}, "details": details}
+    return {"status": "fail" if failed else "not_measured" if unjudged else "pass", "value": {p: d["status"] for p, d in details.items()}, "details": details}
 
 
 def _by_role(metrics, field, window) -> dict[str, list[float]]:

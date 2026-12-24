@@ -4,6 +4,9 @@ Notable changes to the Ruvio server (`ruvio`, `ruvio-ctl`, the Docker image and 
 
 ## Unreleased
 
+- Fixed: the memory charge of a stream left out its own object (160 bytes) and the unused room of the ring that holds its blocks, so `charged_memory_bytes`, `maxmemory` and eviction counted a server with many small streams too low, by about 420 bytes a stream. The same data now charges that much more. Verified: a unit test on the charge, and a counting allocator on 50,000 streams on macOS (64.5 MiB live; 45.7 MiB charged before, 65.9 MiB after).
+- Soak tool (`tests/soak`): criterion 13 judges the memory slope of a data node from 3 hours after its last restart. With less than an hour of the last quiet window left after that, the slope is not judged and the criterion is `not_measured`, never `pass`; the comparison with the first window is unchanged. Published results stay as recorded.
+
 - Documentation: the record of the second 23-hour Azure soak (`docs/evidence/2026-12-23-azure-24h-soak.md`), which did not pass either (of 19 criteria, 14 passed, 4 failed and 1 was not measured), and the testing page, the evidence index, the roadmap and the release evidence updated to match.
 
 - Fixed: `FILLSET` could bring back an invalidated value. After `FILLGET` handed out a token, a `DEL` (or `UNLINK`, `GETDEL`) of the key left the token valid, so the filler's older value was stored afterwards. Those commands now end the token, also for a missing key, and `FILLSET` answers `0` as well when another value was written to the key since `FILLGET`. A value that merely expired during a stale refresh does not refuse the fill. Until the first `FILLGET`, a delete pays one test; other writes are unchanged.
