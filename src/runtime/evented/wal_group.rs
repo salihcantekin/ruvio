@@ -203,6 +203,47 @@ fn eligible_outside_multi(command: WalGroupCommand<'_, '_>) -> bool {
                 | Command::StreamDelete { .. }
                 | Command::StreamTrim { .. }
                 | Command::StreamTrimMinId { .. }
+                // Left out, each of these synced on the shard's thread under `always`, sync
+                // worker or not: a disk that stopped for seconds then held every client and
+                // the coordinators' lease renewals.
+                | Command::Lease { .. }
+                | Command::Release { .. }
+                | Command::Renew { .. }
+                | Command::Semaphore { .. }
+                | Command::Once { .. }
+                | Command::Take { .. }
+                | Command::Transfer { .. }
+                | Command::HashTransfer { .. }
+                | Command::SetVersioned { .. }
+                | Command::SetNx(..)
+                | Command::GetDel(_)
+                | Command::MSetNx(_)
+                | Command::SetBit { .. }
+                | Command::BitOp { .. }
+                | Command::FillSet { .. }
+                | Command::PfAdd { .. }
+                | Command::PfMerge { .. }
+                | Command::Rename { .. }
+                | Command::RenameNx { .. }
+                | Command::Restore { .. }
+                | Command::ListInsert { .. }
+                | Command::ListRemove { .. }
+                | Command::ListPushX { .. }
+                // As `LMOVE`: with `block: Some` it retries with an await.
+                | Command::ListMPop { block: None, .. }
+                | Command::HashIncrementFloat { .. }
+                | Command::SortedSetAlgebra { .. }
+                | Command::GeoSearch { .. }
+                | Command::StreamSetId { .. }
+                | Command::StreamGroupCreate { .. }
+                | Command::StreamGroupRead { block: None, .. }
+                | Command::StreamGroupDestroy { .. }
+                | Command::StreamGroupSetId { .. }
+                | Command::StreamGroupDelConsumer { .. }
+                | Command::StreamGroupCreateConsumer { .. }
+                | Command::StreamAck { .. }
+                | Command::StreamClaimPending { .. }
+                | Command::StreamAutoclaim { .. }
         ),
     }
 }

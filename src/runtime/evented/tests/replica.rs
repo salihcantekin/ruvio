@@ -1461,6 +1461,138 @@ fn a_replica_with_the_sync_worker_syncs_its_batches_off_the_shard_thread() {
     shard_answers_while_durable_writes_sync(crate::DurabilityProfile::Always, true, Slow::Replica);
 }
 
+/// Every plain write command under `always` leaves its sync to the sync worker, so a disk that
+/// stops for seconds does not keep the coordinators' lease renewals from being answered.
+#[test]
+fn plain_writes_leave_their_sync_to_the_sync_worker() {
+    let directory = tempfile::tempdir().unwrap();
+    let (address, stop, server) = serve_with(|config| {
+        config.persistence = PersistenceConfig {
+            profile: crate::DurabilityProfile::Always,
+            sync_worker_active: true,
+            data_dir: directory.path().to_path_buf(),
+            ..PersistenceConfig::default()
+        };
+    });
+    // Each entry runs on a connection of its own; the keys it needs are made just before it.
+    let steps: [(&[&str], &str); 28] = [
+        (&[], "LEASE lease 60000"),
+        (&[], "SEMAPHORE semaphore 2 60000"),
+        (&[], "ONCE once 60000"),
+        (&["SET from 5", "SET to 1"], "TRANSFER from to 1"),
+        (&[], "SETNX nx 1"),
+        (&["SET gone 1"], "GETDEL gone"),
+        (&[], "MSETNX m1 1 m2 2"),
+        (&[], "SETBIT bits 7 1"),
+        (&["SET bits2 a"], "BITOP NOT bits3 bits2"),
+        (&[], "PFADD hll a"),
+        (&["PFADD hll2 b"], "PFMERGE hll3 hll2"),
+        (&["SET old 1"], "RENAME old new"),
+        (&["SET old2 1"], "RENAMENX old2 new2"),
+        (&["RPUSH list a b c"], "LINSERT list BEFORE b x"),
+        (&["RPUSH list2 a b c"], "LREM list2 0 a"),
+        (&["RPUSH list3 a"], "LPUSHX list3 b"),
+        (&["RPUSH list4 a"], "LMPOP 1 list4 LEFT"),
+        (&[], "HINCRBYFLOAT hash field 1.5"),
+        (&["ZADD z1 1 a"], "ZUNIONSTORE z2 1 z1"),
+        (
+            &["GEOADD geo 13 38 a"],
+            "GEOSEARCHSTORE geo2 geo FROMMEMBER a BYRADIUS 1 km",
+        ),
+        (&["XADD s0 1-1 f v"], "XSETID s0 5-1"),
+        (&["XADD s1 1-1 f v"], "XGROUP CREATE s1 g 0"),
+        (
+            &["XADD s2 1-1 f v", "XGROUP CREATE s2 g 0"],
+            "XREADGROUP GROUP g c STREAMS s2 >",
+        ),
+        (
+            &[
+                "XADD s3 1-1 f v",
+                "XGROUP CREATE s3 g 0",
+                "XREADGROUP GROUP g c STREAMS s3 >",
+            ],
+            "XACK s3 g 1-1",
+        ),
+        (
+            &[
+                "XADD s4 1-1 f v",
+                "XGROUP CREATE s4 g 0",
+                "XREADGROUP GROUP g c STREAMS s4 >",
+            ],
+            "XCLAIM s4 g d 0 1-1",
+        ),
+        (
+            &[
+                "XADD s5 1-1 f v",
+                "XGROUP CREATE s5 g 0",
+                "XREADGROUP GROUP g c STREAMS s5 >",
+            ],
+            "XAUTOCLAIM s5 g d 0 0-0",
+        ),
+        (
+            &["XADD s6 1-1 f v", "XGROUP CREATE s6 g 0"],
+            "XGROUP CREATECONSUMER s6 g c",
+        ),
+        (
+            &["XADD s7 1-1 f v", "XGROUP CREATE s7 g 0"],
+            "XGROUP DESTROY s7 g",
+        ),
+    ];
+    let run = |line: &str| {
+        let words: Vec<&[u8]> = line.split(' ').map(str::as_bytes).collect();
+        let reply = request_within(address, &resp(&[&words]), Duration::from_secs(10));
+
+        assert!(
+            !reply.is_empty() && reply[0] != b'-',
+            "{line}: {}",
+            String::from_utf8_lossy(&reply)
+        );
+    };
+
+    for (setup, _) in &steps {
+        setup.iter().for_each(|line| run(line));
+    }
+    crate::persistence::SLOW_SYNC_DIRS
+        .lock()
+        .unwrap()
+        .push(crate::persistence::SlowSyncDir::new(
+            directory.path(),
+            Duration::from_millis(5),
+        ));
+    let slow = |take: bool| {
+        let mut dirs = crate::persistence::SLOW_SYNC_DIRS.lock().unwrap();
+        let at = dirs
+            .iter()
+            .position(|slow| slow.dir == directory.path())
+            .unwrap();
+        let seen = (dirs[at].started, dirs[at].on_shard_thread);
+
+        if take {
+            dirs.swap_remove(at);
+        }
+        seen
+    };
+    let mut held = Vec::new();
+
+    for (_, line) in &steps {
+        let before = slow(false);
+
+        run(line);
+        let after = slow(false);
+
+        if after.0 == before.0 || after.1 != before.1 {
+            held.push((*line, before, after));
+        }
+    }
+    slow(true);
+    stop.request();
+    join_within(server, PATIENCE).unwrap();
+    assert!(
+        held.is_empty(),
+        "not synced, or synced on the shard thread: {held:?}"
+    );
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Slow {
     Primary,
