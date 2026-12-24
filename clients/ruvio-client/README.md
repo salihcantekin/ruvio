@@ -108,6 +108,8 @@ For a read, `is_transient()` alone is enough.
 
 ### Fallback when Ruvio is unreachable
 
+Added after 0.5.1: in the preview `1.0.0-preview.59` and later (`cargo add ruvio-client@1.0.0-preview.59`).
+
 `with_fallback(call, fallback)` runs the call and, only when it fails because of an outage, runs your fallback with that error. An
 outage is a connection that failed or closed, a timeout, or the replies `LOADING`, `MASTERDOWN` and `CLUSTERDOWN`
 (`Error::is_outage` tests it). Every other error, such as `WRONGTYPE`, reaches you as before. It is narrower than "transient":

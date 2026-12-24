@@ -417,6 +417,8 @@ For a read, `is_transient` alone is enough.
 
 ### Fallback when Ruvio is unreachable
 
+Added after 0.2.1: in the preview `1.0.0.dev59` and later (`pip install --pre ruvio-client`).
+
 `ruvio.with_fallback(call, fallback)` (`ruvio.asyncio.with_fallback` for asyncio) runs the call and, only when it fails because of an outage, runs your fallback with that error. An
 outage is a connection that failed or closed, a timeout, or the replies `LOADING`, `MASTERDOWN` and `CLUSTERDOWN`
 (`ruvio.is_outage` tests it). Every other error, such as `WRONGTYPE`, reaches you as before. It is narrower than "transient":
