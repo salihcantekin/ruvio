@@ -433,6 +433,38 @@ class LongRunPieces(unittest.TestCase):
         self.assertEqual(stalls[0]["steal_share"], 0.8)
         self.assertEqual(stalls[1]["disk_writes_per_s"], 100.0)
 
+    def test_a_short_disk_freeze_is_listed(self):
+        from ruvio_soak import report
+
+        hosts, busy, writes = [], 0, 0
+        for i in range(40):
+            writes += 1000 + 10 * (i % 3)
+            busy += 2000 + 20 * (i % 3) + (3000 if i == 20 else 0)
+            hosts.append({"t": i * 10, "host": "host0", "disk_writes": writes, "disk_busy_ms": busy})
+        run = report.Run.__new__(report.Run)
+        run.hosts = hosts
+        freezes = report._disk_freezes(run)
+        self.assertEqual([(f["host"], f["t"]) for f in freezes], [("host0", 200)])
+        self.assertAlmostEqual(freezes[0]["frozen_s"], 3.0, delta=0.2)
+
+    def test_nothing_but_the_controller_restarts_a_soak_node(self):
+        text = (Path(__file__).parent / "azure/cloud-init/node.yaml").read_text()
+        self.assertIn("disable --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service", text)
+        self.assertIn("$nrconf{restart} = 'l';", text)
+
+    def test_a_sample_during_a_checkpoint_write_does_not_fail_the_disk_criterion(self):
+        from ruvio_soak import report
+
+        def sample(t, both=False):
+            return {"t": t, "process": "host0-g1", "rss_anon_kib": 200_000, "charged_memory_bytes": str(100 << 20),
+                    "wal_bytes": 1 << 20, "checkpoint_bytes": (100 << 20) * (2 if both else 1)}
+        metrics = [sample(t) for t in range(3700, 5000, 60)] + [sample(t, both=t == 9000) for t in range(8700, 10000, 60)]
+        with tempfile.TemporaryDirectory() as directory:
+            self.report_run(Path(directory), metrics)
+            run = report.Run(Path(directory), settle_s=3600)
+            run.hosts = [{"disk_avail_bytes": 90, "disk_size_bytes": 100}]
+            self.assertEqual(report._disk(run)["status"], "pass")
+
     def test_lease_and_snapshot_settings_reach_the_nodes(self):
         cluster = Cluster(hosts=["10.0.0.1", "10.0.0.2", "10.0.0.3"], primary_lease_ms=2000, snapshot_interval_ms=60000)
         env = cluster.node_env(1, "g1", "/d", "/t")

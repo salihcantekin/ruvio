@@ -537,6 +537,13 @@ class Runner:
                         break
             with open(directory / f"{name}.log", "a") as file:
                 file.write(text)
+        if final and hasattr(self.backend, "system_log"):
+            for host in range(len(self.cluster.hosts)):
+                try:
+                    text = self.backend.system_log(host, self.status.started - 3600)
+                except Exception as error:
+                    text = f"(log copy failed: {error!r})\n"
+                (directory / f"host{host}-system.log").write_text(text)
         self.status.data["log_counts"] = self.log_counts
         if self.uploader:
             for path in sorted(directory.glob("*.log")):

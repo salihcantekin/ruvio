@@ -354,7 +354,7 @@ def evaluate(run: Run) -> dict:
               {"fds": fds, "threads": threads}, "B mean <= A mean + 5 fds, + 2 threads", {"client_connections": clients})
     disk = _disk(run)
     criterion(results, 15, "WAL bounded, checkpoint in step with the data, free disk >= 20 %", disk["status"], disk.get("value"),
-              "WAL B max <= 1.5 x A max + 64 MiB; checkpoint/data B <= 1.5 x A + 0.1; free >= 20 %", disk.get("details"))
+              "WAL B max <= 1.5 x A max + 64 MiB; checkpoint B <= (1.5 x checkpoint/data A + 0.1) x data B + 64 MiB; free >= 20 %", disk.get("details"))
     raft = per_process([m for m in run.metrics if m["process"].endswith("coordinator")], "data_dir_bytes",
                        (run.load[0] or 0, run.load[1] or float("inf")))
     if not raft:
@@ -392,7 +392,7 @@ def evaluate(run: Run) -> dict:
     return {"run_id": run.status.get("run_id"), "verdict": verdict, "environment": env, "windows": {
         "load": run.load, "quiet_a": run.quiet_a, "quiet_b": run.quiet_b, "faults": len(run.windows)},
         "criteria": results, "hourly": _hourly(run), "host_stalls": _host_stalls(run),
-        "host_stall_windows": len(stalls)}
+        "host_stall_windows": len(stalls), "disk_freezes": _disk_freezes(run)}
 
 
 PRIMITIVES_NAME = "LEASE, SEMAPHORE, TRANSFER, IDEM: rules hold and every lock key is linearizable"
@@ -504,6 +504,32 @@ def _host_intervals(run: Run) -> list[dict]:
                 entry[field + "_per_s"] = round((pair[0] - pair[1]) / seconds, 1)
         out.append(entry)
     return out
+
+
+FREEZE_NEIGHBOURS = 18   # samples on each side that say how busy the disk is per write
+FREEZE_S = 1.5           # about 1 sample in 300 of the two 23 hour runs
+
+
+def _disk_freezes(run: Run) -> list[dict]:
+    """Samples in which a host's disk was busy at least `FREEZE_S` longer than its writes explain,
+    by the median of the samples around it: the disk stopped for that long. A 3 s stop is only a
+    third of a 10 s sample, too little for `_host_stalls`, and enough for a lease to lapse. No
+    criterion uses it; it says where to look for the cause of an outage without a fault."""
+    out, by_host = [], defaultdict(list)
+    for e in _host_intervals(run):
+        if e.get("disk_writes_per_s") and "disk_busy_ms_per_s" in e:
+            by_host[e["host"]].append(e)
+    for samples in by_host.values():
+        per_write = [e["disk_busy_ms_per_s"] / e["disk_writes_per_s"] for e in samples]
+        for i, e in enumerate(samples):
+            around = per_write[max(0, i - FREEZE_NEIGHBOURS):i] + per_write[i + 1:i + 1 + FREEZE_NEIGHBOURS]
+            if len(around) < 8:
+                continue
+            usual = statistics.median(around) * e["disk_writes_per_s"]
+            frozen = (e["disk_busy_ms_per_s"] - usual) * e["seconds"] / 1000
+            if frozen >= FREEZE_S:
+                out.append({"host": e["host"], "t": e["t"], "seconds": e["seconds"], "frozen_s": round(frozen, 1)})
+    return sorted(out, key=lambda e: e["t"])
 
 
 def _host_stalls(run: Run, share: float = 0.5) -> list[dict]:
@@ -902,9 +928,20 @@ def _flat(run: Run, field: str, allowance: float):
 
 def _disk(run: Run) -> dict:
     """The WAL is bounded on its own; a checkpoint holds the data, so it is judged against
-    what the server counts for its data (`charged_memory_bytes`) when that is known."""
+    what the server counts for its data (`charged_memory_bytes`) when that is known. The usual
+    (median) checkpoint size of a window counts, not the largest: while a new checkpoint is
+    written the old one is still there, and a sample then sees both. The 64 MiB are the same room
+    the WAL gets: a few MiB of data say nothing about growth."""
     if run.quiet_a is None or run.quiet_b is None:
         return {"status": "not_measured", "details": "no quiet windows"}
+
+    def usual(window, field):
+        out = defaultdict(list)
+        for m in run.metrics:
+            value = number(m.get(field))
+            if Run.inside(m["t"], window) and value is not None and not m["process"].endswith("coordinator"):
+                out[m["process"]].append(value)
+        return {p: int(statistics.median(values)) for p, values in out.items()}
 
     def peak(window, field):
         out = defaultdict(int)
@@ -915,8 +952,8 @@ def _disk(run: Run) -> dict:
         return out
 
     wal_a, wal_b = peak(run.quiet_a, "wal_bytes"), peak(run.quiet_b, "wal_bytes")
-    cp_a, cp_b = peak(run.quiet_a, "checkpoint_bytes"), peak(run.quiet_b, "checkpoint_bytes")
-    data_a, data_b = peak(run.quiet_a, "charged_memory_bytes"), peak(run.quiet_b, "charged_memory_bytes")
+    cp_a, cp_b = usual(run.quiet_a, "checkpoint_bytes"), usual(run.quiet_b, "checkpoint_bytes")
+    data_a, data_b = usual(run.quiet_a, "charged_memory_bytes"), usual(run.quiet_b, "charged_memory_bytes")
     free = [h["disk_avail_bytes"] / h["disk_size_bytes"] for h in run.hosts
             if isinstance(h.get("disk_avail_bytes"), int) and h.get("disk_size_bytes")]
     if not wal_a or not wal_b or not free:
@@ -928,7 +965,7 @@ def _disk(run: Run) -> dict:
         a_cp, b_cp = cp_a.get(p, 0), cp_b.get(p, 0)
         if data_a.get(p) and data_b.get(p):
             ratio_a, ratio_b = a_cp / data_a[p], b_cp / data_b[p]
-            if ratio_b > 1.5 * ratio_a + 0.1:
+            if b_cp > (1.5 * ratio_a + 0.1) * data_b[p] + (64 << 20):
                 grew.setdefault(p, {})["checkpoint_per_data"] = (round(ratio_a, 3), round(ratio_b, 3))
         elif b_cp > 1.5 * a_cp + (64 << 20):
             grew.setdefault(p, {})["checkpoint"] = (a_cp, b_cp)
@@ -984,6 +1021,10 @@ def markdown(report: dict) -> str:
               "or its hypervisor for more than half the time.", ""]
     if stalls:
         lines += ["```json", json.dumps(stalls[:50], indent=1), "```"]
+    freezes = report.get("disk_freezes") or []
+    lines += ["", "## Disk freezes", "", f"{len(freezes)} sample intervals in which a node host's disk stopped for "
+              f"{FREEZE_S} s or more (an estimate; no criterion uses it).", ""]
+    lines += [f"- {time.strftime('%d %H:%M:%S', time.gmtime(f['t']))} UTC {f['host']}: about {f['frozen_s']} s" for f in freezes[:200]]
     lines += ["", "## Details", "", "```json", json.dumps([{k: r[k] for k in ("id", "details")} for r in report["criteria"]], indent=1)[:60000], "```", ""]
     return "\n".join(lines)
 

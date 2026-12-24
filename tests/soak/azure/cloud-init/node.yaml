@@ -11,6 +11,11 @@ packages:
   - jq
 
 write_files:
+  # Nothing but the controller may restart a node: Ubuntu's nightly upgrade restarts services
+  # through needrestart ("l" only lists them). The timers themselves are turned off below.
+  - path: /etc/needrestart/conf.d/90-ruvio-soak.conf
+    content: |
+      $nrconf{restart} = 'l';
   - path: /etc/sysctl.d/90-ruvio.conf
     content: |
       vm.swappiness = 1
@@ -85,6 +90,8 @@ write_files:
       mount -a
 
 runcmd:
+  - systemctl disable --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service || true
+  - systemctl mask apt-daily.service apt-daily-upgrade.service || true
   - useradd --system --home-dir /var/lib/ruvio --shell /usr/sbin/nologin ruvio || true
   - /usr/local/sbin/ruvio-data-disk
   - chown ruvio:ruvio /var/lib/ruvio
