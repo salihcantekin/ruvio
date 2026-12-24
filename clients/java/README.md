@@ -311,6 +311,8 @@ For a read, `isTransient` alone is enough.
 
 ### Fallback when Ruvio is unreachable
 
+Added after 0.2.1: in the preview `1.0.0-rc.59` and later.
+
 `RuvioErrors.withFallback(call, fallback)` (`withFallbackAsync` for the async API) runs the call and, only when it fails because of an outage, runs your fallback with that error. An
 outage is a connection that failed or closed, a timeout, or the replies `LOADING`, `MASTERDOWN` and `CLUSTERDOWN`
 (`RuvioErrors.isOutage` tests it). Every other error, such as `WRONGTYPE`, reaches you as before. It is narrower than "transient":

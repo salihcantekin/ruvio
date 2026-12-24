@@ -4,6 +4,7 @@ Notable changes to the Node.js client `ruvio-client` on npm. New entries go unde
 
 ## Unreleased
 
+- Documentation: the README says from which version the outage fallback is available.
 - `withFallback(call, fallback)` and `isOutage`. Runs the fallback only when Ruvio is unreachable or not serving (failed or closed connection, timeout, `LOADING`, `MASTERDOWN`, `CLUSTERDOWN`); other errors propagate as before. Nothing changes for existing calls (issue #510).
 
 ## 0.3.1 - 2026-11-29

@@ -214,6 +214,8 @@ For a read, `IsTransient` alone is enough.
 
 ### Fallback when Ruvio is unreachable
 
+Added after v0.3.1: v0.3.1 and earlier versions do not have it.
+
 `ruvio.WithFallback(ctx, call, fallback)` runs the call and, only when it fails because of an outage, runs your fallback with that error. An
 outage is a connection that failed or closed, a timeout, or the replies `LOADING`, `MASTERDOWN` and `CLUSTERDOWN`
 (`ruvio.IsOutage` tests it). Every other error, such as `WRONGTYPE`, reaches you as before. It is narrower than "transient":

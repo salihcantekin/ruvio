@@ -715,7 +715,7 @@ pieces for that:
   Its `StateChanged` event reports each change (previous and new state, and how long an opened circuit stays open)
   outside the breaker's lock; a throwing handler is ignored. Changes are also counted in `ruvio_client_circuit_transitions`.
 
-To run something else during an outage, call `ExecuteAsync`. It runs the call, feeds the circuit breaker when one is
+To run something else during an outage, call `ExecuteAsync` (added in 0.6.0). It runs the call, feeds the circuit breaker when one is
 configured, and runs the fallback only for an outage (including an open circuit, where Ruvio is not called at all).
 `WRONGTYPE` and other errors, and your own cancellation, still propagate. `Mode` is not read: passing a fallback is the
 choice.
