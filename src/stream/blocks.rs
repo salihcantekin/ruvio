@@ -29,9 +29,9 @@ const SHAPED: u8 = 2;
 
 type Id = (u64, u64);
 
-/// Bytes one block costs besides its records: the block itself with the slack of the ring
-/// that holds it, and the allocator's header for its two buffers.
-pub(crate) const BLOCK_COST: usize = size_of::<Block>() + size_of::<Block>() / 4 + 32;
+/// Bytes one block costs besides its records and its slot in the ring: the allocator's
+/// rounding of its two buffers.
+const BLOCK_COST: usize = 32;
 
 #[derive(Clone, Debug)]
 struct Block {
@@ -279,14 +279,25 @@ impl Blocks {
         self.len
     }
 
-    /// Heap bytes the blocks take, counting the open block at its capacity.
+    /// Heap bytes the blocks take, counting the open block and the ring that holds the
+    /// blocks at their capacity: a ring starts with room for four blocks, most of which a
+    /// short stream never uses.
     pub(crate) fn bytes(&self) -> usize {
         let slack = self
             .blocks
             .back()
             .map_or(0, |block| block.data.capacity() - block.data.len());
 
-        self.blocks.len() * BLOCK_COST + self.data_bytes + self.name_bytes + slack
+        self.ring_bytes()
+            + self.blocks.len() * BLOCK_COST
+            + self.data_bytes
+            + self.name_bytes
+            + slack
+    }
+
+    /// The ring that holds the blocks; a stream emptied by deletes or trims keeps it.
+    pub(crate) fn ring_bytes(&self) -> usize {
+        crate::memory::alloc_size(self.blocks.capacity() * size_of::<Block>())
     }
 
     /// Adds an entry whose id is above every id held.
@@ -821,7 +832,7 @@ mod tests {
         assert_eq!(blocks.last(), want.last().cloned());
 
         if model.is_empty() {
-            assert_eq!(blocks.bytes(), 0);
+            assert_eq!(blocks.bytes(), blocks.ring_bytes());
         }
     }
 
@@ -992,6 +1003,6 @@ mod tests {
         }
 
         assert_eq!(blocks.len(), 100);
-        assert!(blocks.bytes() < 100 * 40 + 4 * BLOCK_COST + 8192);
+        assert!(blocks.bytes() < 100 * 40 + 8 * (size_of::<Block>() + BLOCK_COST) + 8192);
     }
 }

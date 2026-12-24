@@ -528,7 +528,7 @@ mod model {
         let held: usize = model.entries.iter().map(|entry| 1 + entry.1.len()).sum();
 
         if model.entries.is_empty() {
-            assert_eq!(packed, 0);
+            assert_eq!(packed, stream.entries.ring_bytes());
         } else {
             assert!(packed >= held, "{packed} bytes for {held} of payload");
         }
