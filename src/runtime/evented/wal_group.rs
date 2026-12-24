@@ -237,7 +237,8 @@ fn eligible_outside_multi(command: WalGroupCommand<'_, '_>) -> bool {
                 | Command::StreamSetId { .. }
                 | Command::StreamGroupCreate { .. }
                 | Command::StreamGroupRead { block: None, .. }
-                | Command::StreamGroupDestroy { .. }
+                // Not `XGROUP DESTROY`: it answers parked readers itself, with no mark that
+                // their reply has to wait for the group's sync.
                 | Command::StreamGroupSetId { .. }
                 | Command::StreamGroupDelConsumer { .. }
                 | Command::StreamGroupCreateConsumer { .. }

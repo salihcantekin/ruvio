@@ -1475,7 +1475,7 @@ fn plain_writes_leave_their_sync_to_the_sync_worker() {
         };
     });
     // Each entry runs on a connection of its own; the keys it needs are made just before it.
-    let steps: [(&[&str], &str); 28] = [
+    let steps: [(&[&str], &str); 27] = [
         (&[], "LEASE lease 60000"),
         (&[], "SEMAPHORE semaphore 2 60000"),
         (&[], "ONCE once 60000"),
@@ -1532,10 +1532,6 @@ fn plain_writes_leave_their_sync_to_the_sync_worker() {
         (
             &["XADD s6 1-1 f v", "XGROUP CREATE s6 g 0"],
             "XGROUP CREATECONSUMER s6 g c",
-        ),
-        (
-            &["XADD s7 1-1 f v", "XGROUP CREATE s7 g 0"],
-            "XGROUP DESTROY s7 g",
         ),
     ];
     let run = |line: &str| {
