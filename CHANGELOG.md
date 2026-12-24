@@ -4,6 +4,8 @@ Notable changes to the Ruvio server (`ruvio`, `ruvio-ctl`, the Docker image and 
 
 ## Unreleased
 
+- Documentation: added to the record of the second 23-hour Azure soak what a later look showed about its failed criteria: the unexpected service restarts are probably Ubuntu's automatic package update (not verified), they explain at most 371 of the 859 unknown operations, and under the current memory rule the same data gives 14 passed, 3 failed and 2 not measured. The published result is unchanged.
+
 - Fixed: the memory charge of a stream left out its own object (160 bytes) and the unused room of the ring that holds its blocks, so `charged_memory_bytes`, `maxmemory` and eviction counted a server with many small streams too low, by about 420 bytes a stream. The same data now charges that much more. Verified: a unit test on the charge, and a counting allocator on 50,000 streams on macOS (64.5 MiB live; 45.7 MiB charged before, 65.9 MiB after).
 - Soak tool (`tests/soak`): criterion 13 judges the memory slope of a data node from 3 hours after its last restart. With less than an hour of the last quiet window left after that, the slope is not judged and the criterion is `not_measured`, never `pass`; the comparison with the first window is unchanged. Published results stay as recorded.
 
