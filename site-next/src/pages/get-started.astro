@@ -4,6 +4,7 @@ import CodeBlock from "../components/content/CodeBlock.astro";
 import type { Lang } from "../lib/highlight";
 import CodeTabs from "../components/content/CodeTabs.astro";
 import { tlsExamples } from "../data/tls-examples";
+import { webSocketExamples } from "../data/websocket-examples";
 import SideNav from "../components/content/SideNav.astro";
 import Tabs from "../components/content/Tabs.astro";
 import PageIntro from "../components/PageIntro.astro";
@@ -328,7 +329,7 @@ docker compose -f deploy/compose.cluster.yml stop ruvio-a1   # ruvio-a2 becomes 
         <p>
           Some places let only HTTP through: Azure App Service on the way in, many serverless functions on the way out.
           One setting makes Ruvio start an HTTP gateway beside itself. It is a separate process and off by default.
-          Where a normal connection works, use a client instead: it is faster.
+          Where a normal connection works, use that instead: it is faster.
         </p>
         <Tabs id="http-tabs" label="Ways to run the HTTP gateway" labels={["Next to the server", "Azure App Service", "On another machine"]}>
           <div>
@@ -352,14 +353,23 @@ WEBSITES_PORT=8080`} />
 # TLS to the server: add --backend-ca ca.pem`} />
           </div>
         </Tabs>
-        <p>A command is a JSON array, and the password is the token. An ACL user sends <code>user:password</code>.</p>
+        <p>
+          The Ruvio clients connect to it with a <code>ws://</code> or <code>wss://</code> address. Blocking commands,
+          transactions and subscriptions work as over a normal connection:
+        </p>
+        <CodeTabs id="ws-clients" label="Connect a client over HTTP" tabs={clients.map((k) => ({ key: k.slug, label: k.language, lang: k.lang, code: webSocketExamples[k.slug] }))} />
+        <p>This is newer than the last client releases: it comes with the next ones.</p>
+        <p>
+          Everything else can send JSON. A command is an array, and the password is the token. An ACL user
+          sends <code>user:password</code>.
+        </p>
         <CodeTabs id="http-clients" label="Send commands over HTTP" tabs={[
           { key: "curl", label: "curl", lang: "shell", code: httpExamples.curl },
           { key: "upstash", label: "@upstash/redis", lang: "typescript", code: httpExamples.upstash },
         ]} />
         <p>
           The gateway has no TLS of its own, so put it behind something that ends TLS before it leaves your machine.
-          Blocking commands and subscriptions need a normal connection. Requests, limits, status codes and measured speed
+          JSON requests have no blocking commands or subscriptions. Requests, limits, status codes and measured speed
           are in <a href="/docs/http-gateway/">HTTP gateway</a>.
         </p>
       </section>

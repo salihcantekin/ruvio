@@ -92,7 +92,7 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 curl http://127.0.0.1:8080/ -H "Authorization: Bearer change-me" -d '["SET","greeting","hello"]'
 ```
 
-It is slower than a normal connection, has no TLS of its own, and has no blocking commands or subscriptions. Setup on App Service, requests and [what is missing](docs/HTTP_GATEWAY.md#what-is-missing) are in [HTTP gateway](docs/HTTP_GATEWAY.md).
+It is slower than a normal connection, has no TLS of its own, and JSON requests have no blocking commands or subscriptions. The Ruvio clients do not have that limit: give them a `ws://` or `wss://` address and they use a WebSocket on the same port. Setup on App Service, requests and [what is missing](docs/HTTP_GATEWAY.md#what-is-missing) are in [HTTP gateway](docs/HTTP_GATEWAY.md).
 
 </details>
 
