@@ -26,6 +26,17 @@ public class RegistrationEdgeTests
     }
 
     [Fact]
+    public void ConfigurationBindsTheWebSocketUrl()
+    {
+        IConfiguration configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["WebSocketUrl"] = "wss://cache.example.com" })
+            .Build();
+        using ServiceProvider provider = new ServiceCollection().AddRuvioClient(configuration).BuildServiceProvider();
+
+        Assert.Equal(new Uri("wss://cache.example.com"), provider.GetRequiredService<IOptions<RuvioClientOptions>>().Value.WebSocketUrl);
+    }
+
+    [Fact]
     public void HealthCheckTimeoutMustBePositiveAndAtMostOneMinute()
     {
         IHealthChecksBuilder builder = new ServiceCollection().AddHealthChecks();

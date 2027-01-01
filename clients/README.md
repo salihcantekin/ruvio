@@ -47,6 +47,19 @@ A blocking command gets its own wait on top of the command timeout, so it never 
 | Python | `connect_timeout` | `socket_timeout` (sync and asyncio clients); `None` | `ruvio.TimeoutError` |
 | Node.js | `connectTimeoutMs` | `commandTimeoutMs`; `0` | `ConnectionError` |
 
+## Over HTTP (WebSocket)
+
+Where only HTTP gets through, every client can reach one server through its [HTTP gateway](../docs/HTTP_GATEWAY.md#websocket) with a `ws://` or `wss://` address instead of host and port. A password is required. Cluster routing, replica reads and failover following are off or refused.
+
+| Client | Option |
+| --- | --- |
+| Rust | `ClientOptions::websocket_url` (`wss://` needs the `tls` feature) |
+| Node.js | `webSocketUrl`, or the address as the argument of `createClient` |
+| Go | `Options.WebSocketURL` |
+| Python | `websocket_url=`, or `from_url("wss://...")` |
+| Java | `RuvioOptions.builder().webSocketUrl(...)` |
+| C# | `RuvioClientOptions.WebSocketUrl` |
+
 ## TLS
 
 Plain TCP is the default everywhere. TLS is always an explicit choice, and once it is on the client checks the server's certificate chain and host name; skipping the check takes a separate, clearly named option. A server turns TLS on with `tls_cert` and `tls_key` (and `tls_client_ca` plus `tls_client_auth` to demand client certificates); see `docs/CONFIGURATION.md`.

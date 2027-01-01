@@ -4,6 +4,7 @@ Notable changes to the Node.js client `ruvio-client` on npm. New entries go unde
 
 ## Unreleased
 
+- Connect through the HTTP gateway's WebSocket: a `ws://` or `wss://` address as the `createClient` argument or the new `webSocketUrl` option. One server only; needs a server whose gateway serves `/ws`. Nothing changes for TCP and TLS connections.
 - Documentation: the README says from which version the outage fallback is available.
 - `withFallback(call, fallback)` and `isOutage`. Runs the fallback only when Ruvio is unreachable or not serving (failed or closed connection, timeout, `LOADING`, `MASTERDOWN`, `CLUSTERDOWN`); other errors propagate as before. Nothing changes for existing calls (issue #510).
 

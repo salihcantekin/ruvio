@@ -15,6 +15,7 @@ import { parseSeeds, type Connection, type BatchSink, type MovedHandler } from '
 import { COMMAND_KEY_RULES, KeyRule, type CommandKeyRule } from './command-keys.js';
 import { Encoder } from './encoder.js';
 import { ConnectionError, RuvioError } from './errors.js';
+import { webSocketTarget } from './websocket.js';
 import { Batch, PipelineSink, TransactionImpl, type Pipeline, type Transaction } from './pipeline.js';
 import { Subscriber, type SubscriberOptions } from './subscriber.js';
 import type { Tf } from './transforms.js';
@@ -407,6 +408,13 @@ class Router {
   private readonly seeds: { host: string; port: number }[] = [];
 
   constructor(options: ClusterOptions) {
+    const ws = options.webSocketUrl === undefined ? null : webSocketTarget(options);
+    if (ws !== null) {
+      if (options.cluster === true) throw new TypeError('ruvio: webSocketUrl names one server and cannot be combined with cluster: true');
+      if (options.readPolicy !== undefined && options.readPolicy !== 'primary') {
+        throw new TypeError('ruvio: webSocketUrl names one server and cannot be combined with readPolicy');
+      }
+    }
     // A cluster client never follows a primary: it keeps its own MOVED/ASK rules.
     const { cluster, seeds, readPolicy = 'primary', sentinelMaster: _coordinator, ...rest } = options;
     rest.followPrimary = false;
@@ -425,8 +433,14 @@ class Router {
       host = rest.host = this.seeds[0]!.host;
       port = rest.port = this.seeds[0]!.port;
     }
+    if (ws !== null) {
+      host = ws.host;
+      port = ws.port;
+    }
     this.home = this.track(new ClusterNode(host, port, rest));
     this.nodes.set(this.home.addr, this.home);
+    // Only the gateway's server can be reached, so the slot table is not asked for.
+    if (ws !== null) this.standalone = this.ready = true;
   }
 
   // ---- encoder hand-off ----
@@ -1530,6 +1544,7 @@ export class ClusterClient extends Helpers {
 }
 
 function parseSeed(url: string): ClusterOptions {
+  if (/^wss?:/i.test(url)) return { webSocketUrl: url };
   const u = new URL(url);
   const o: ClusterOptions = { host: u.hostname || '127.0.0.1', port: u.port ? Number(u.port) : 6379 };
   if (u.protocol === 'rediss:' || u.protocol === 'ruvios:') o.tls = true;

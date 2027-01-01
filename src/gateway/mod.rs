@@ -8,15 +8,16 @@ mod backend;
 mod http;
 mod json;
 pub mod supervise;
+mod websocket;
 
 use std::{io, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use hyper::{server::conn::http1, service::service_fn};
-use hyper_util::{
-    rt::{TokioIo, TokioTimer},
-    server::graceful::GracefulShutdown,
+use hyper_util::rt::{TokioIo, TokioTimer};
+use tokio::{
+    net::TcpListener,
+    sync::{Semaphore, watch},
 };
-use tokio::{net::TcpListener, sync::Semaphore};
 
 use crate::ShutdownToken;
 
@@ -37,6 +38,8 @@ pub struct GatewayConfig {
     pub max_batch: usize,
     pub max_connections: usize,
     pub max_requests: usize,
+    /// WebSockets at once; each one has its own connection to the server.
+    pub max_websockets: usize,
     pub timeout: Duration,
 }
 
@@ -54,6 +57,7 @@ impl Default for GatewayConfig {
             max_batch: 1000,
             max_connections: 4096,
             max_requests: 1024,
+            max_websockets: 1024,
             timeout: Duration::from_secs(30),
         }
     }
@@ -83,6 +87,7 @@ impl GatewayConfig {
         count("RUVIO_GATEWAY_MAX_BATCH", &mut self.max_batch)?;
         count("RUVIO_GATEWAY_MAX_CONNECTIONS", &mut self.max_connections)?;
         count("RUVIO_GATEWAY_MAX_REQUESTS", &mut self.max_requests)?;
+        count("RUVIO_GATEWAY_MAX_WEBSOCKETS", &mut self.max_websockets)?;
         let mut timeout_ms = self.timeout.as_millis() as usize;
 
         count("RUVIO_GATEWAY_TIMEOUT_MS", &mut timeout_ms)?;
@@ -121,9 +126,9 @@ pub fn run(config: GatewayConfig, shutdown: ShutdownToken) -> io::Result<()> {
 
 async fn serve(config: GatewayConfig, shutdown: ShutdownToken) -> io::Result<()> {
     let listener = TcpListener::bind(config.address).await?;
-    let gateway = Arc::new(http::Gateway::new(&config)?);
+    let stopping = watch::Sender::new(false);
+    let gateway = Arc::new(http::Gateway::new(&config, stopping.subscribe())?);
     let connections = Arc::new(Semaphore::new(config.max_connections));
-    let graceful = GracefulShutdown::new();
     let mut server = http1::Builder::new();
 
     // The timer also ends a connection that stays idle between requests.
@@ -160,27 +165,43 @@ async fn serve(config: GatewayConfig, shutdown: ShutdownToken) -> io::Result<()>
             }
         };
         let _ = stream.set_nodelay(true);
-        let gateway = Arc::clone(&gateway);
-        let connection = graceful.watch(server.serve_connection(
-            TokioIo::new(stream),
-            service_fn(move |request| {
-                let gateway = Arc::clone(&gateway);
+        let serving = Arc::clone(&gateway);
+        let mut stop = stopping.subscribe();
+        let connection = server
+            .serve_connection(
+                TokioIo::new(stream),
+                service_fn(move |request| {
+                    let gateway = Arc::clone(&serving);
 
-                async move { Ok::<_, std::convert::Infallible>(gateway.handle(request).await) }
-            }),
-        ));
+                    async move { Ok::<_, std::convert::Infallible>(gateway.handle(request).await) }
+                }),
+            )
+            .with_upgrades();
 
         tokio::spawn(async move {
             let _permit = permit;
+            tokio::pin!(connection);
+
+            tokio::select! {
+                _ = connection.as_mut() => return,
+                _ = stop.wait_for(|stop| *stop) => {}
+            }
+            connection.as_mut().graceful_shutdown();
             let _ = connection.await;
         });
     }
 
     drop(listener);
-    if tokio::time::timeout(DRAIN, graceful.shutdown())
-        .await
-        .is_err()
-    {
+    stopping.send_replace(true);
+    let drained = async {
+        // Every permit back means that nothing is open.
+        let _ = connections
+            .acquire_many(config.max_connections as u32)
+            .await;
+        gateway.websockets_closed(config.max_websockets).await;
+    };
+
+    if tokio::time::timeout(DRAIN, drained).await.is_err() {
         tracing::warn!("http gateway stopped with requests still open");
     }
 

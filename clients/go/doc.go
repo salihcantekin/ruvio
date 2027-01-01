@@ -75,6 +75,12 @@
 // the next command's reconnect starts with the seed after the one that dropped. In cluster
 // mode the seeds are also asked for the slot map when no known node answers.
 //
+// # Over HTTP (WebSocket)
+//
+// Options.WebSocketURL connects through Ruvio's HTTP gateway with a ws:// or wss://
+// address, where only HTTP can reach the server. It reaches one server: no cluster
+// routing, seeds, sentinel or replica reads.
+//
 // # Cluster mode
 //
 // Set Options.Cluster to give the client the address of any shard. It learns every

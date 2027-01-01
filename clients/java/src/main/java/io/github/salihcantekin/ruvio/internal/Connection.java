@@ -3,6 +3,7 @@ package io.github.salihcantekin.ruvio.internal;
 
 import io.github.salihcantekin.ruvio.RuvioConnectionException;
 import io.github.salihcantekin.ruvio.RuvioException;
+import io.github.salihcantekin.ruvio.RuvioOptions;
 import io.github.salihcantekin.ruvio.RuvioServerException;
 import io.github.salihcantekin.ruvio.RuvioTimeoutException;
 
@@ -14,6 +15,7 @@ import java.net.Socket;
 import java.net.StandardSocketOptions;
 import java.nio.ByteBuffer;
 import java.nio.channels.SocketChannel;
+import java.security.NoSuchAlgorithmException;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
@@ -58,10 +60,14 @@ public class Connection implements AutoCloseable {
     private long keptWritten;
     private volatile long keptReleased;
     private final SocketChannel channel;
-    /** With TLS, the streams of the TLS socket the reader and writer use instead of {@link #channel}; all null otherwise. */
-    private final InputStream tlsIn;
-    private final OutputStream tlsOut;
+    /**
+     * The streams the reader and writer use instead of {@link #channel}: those of the TLS socket, or of the WebSocket
+     * framing; null for plain TCP.
+     */
+    private final InputStream streamIn;
+    private final OutputStream streamOut;
     private final SSLSocket tlsSocket;
+    private final WsTransport webSocket;
     private final ReentrantLock lock = new ReentrantLock();
     private final Thread writer;
     private final Thread reader;
@@ -120,6 +126,42 @@ public class Connection implements AutoCloseable {
     @SuppressWarnings("this-escape") // the writer and reader threads start here on purpose
     public Connection(String host, int port, int connectTimeoutMs, int maxInFlight, String name, SSLContext tls,
             String serverName) throws IOException {
+        this(host, port, connectTimeoutMs, maxInFlight, name, tls, serverName, null, null);
+    }
+
+    /**
+     * Opens a connection as {@code options} say: plain TCP, TLS, or a WebSocket (over TLS for {@code wss://}). The
+     * connect timeout covers all of the WebSocket's steps together.
+     *
+     * @param host the server host
+     * @param port the server port
+     * @param options the connection settings
+     * @param maxInFlight the most replies outstanding at once (rounded up to a power of two)
+     * @param name the name used for the threads
+     * @throws IOException when the socket cannot be opened or a handshake fails
+     * @throws RuvioServerException when the WebSocket gateway refuses the credentials
+     */
+    @SuppressWarnings("this-escape")
+    public Connection(String host, int port, RuvioOptions options, int maxInFlight, String name) throws IOException {
+        this(host, port, options.connectTimeoutMillis, maxInFlight, name, tlsOf(options), options.tlsServerName,
+                options.webSocketUrl == null ? null : WsTransport.parse(options.webSocketUrl),
+                options.webSocketUrl == null ? null : WsTransport.token(options.username, options.password));
+    }
+
+    private static SSLContext tlsOf(RuvioOptions options) {
+        if (options.sslContext != null || options.webSocketUrl == null || !WsTransport.parse(options.webSocketUrl).secure) {
+            return options.sslContext;
+        }
+        try {
+            return SSLContext.getDefault();
+        } catch (NoSuchAlgorithmException e) {
+            throw new RuvioException("no default TLS context: " + e.getMessage(), e);
+        }
+    }
+
+    @SuppressWarnings("this-escape")
+    private Connection(String host, int port, int connectTimeoutMs, int maxInFlight, String name, SSLContext tls,
+            String serverName, WsTransport.Url url, String token) throws IOException {
         this.host = host;
         this.port = port;
         int cap = Integer.highestOneBit(Math.max(16, maxInFlight - 1)) << 1;
@@ -127,26 +169,32 @@ public class Connection implements AutoCloseable {
         this.mask = cap - 1;
         SocketChannel ch = SocketChannel.open();
         SSLSocket secure = null;
+        WsTransport ws = null;
         try {
             ch.setOption(StandardSocketOptions.TCP_NODELAY, true);
             ch.setOption(StandardSocketOptions.SO_KEEPALIVE, true);
+            long deadline = url == null || connectTimeoutMs <= 0 ? 0 : System.nanoTime() + connectTimeoutMs * 1_000_000L;
             ch.socket().connect(new InetSocketAddress(host, port), connectTimeoutMs);
             if (tls != null) {
-                secure = handshake(ch.socket(), tls, serverName == null ? host : serverName, port, connectTimeoutMs);
+                secure = handshake(ch.socket(), tls, serverName == null ? host : serverName, port,
+                        deadline == 0 ? connectTimeoutMs : WsTransport.remaining(deadline));
+            }
+            if (url != null) {
+                ws = WsTransport.upgrade(secure != null ? secure : ch.socket(), url, token, deadline);
             }
         } catch (IOException | RuntimeException e) {
             ch.close();
             throw e;
         }
         this.channel = ch;
-        if (secure != null) {
-            this.tlsIn = secure.getInputStream();
-            this.tlsOut = secure.getOutputStream();
-            this.tlsSocket = secure;
+        this.tlsSocket = secure;
+        this.webSocket = ws;
+        if (ws != null) {
+            this.streamIn = ws.input;
+            this.streamOut = ws.output;
         } else {
-            this.tlsIn = null;
-            this.tlsOut = null;
-            this.tlsSocket = null;
+            this.streamIn = secure == null ? null : secure.getInputStream();
+            this.streamOut = secure == null ? null : secure.getOutputStream();
         }
         out.owner = this;
         spare.owner = this;
@@ -507,9 +555,9 @@ public class Connection implements AutoCloseable {
     /** Writes the whole buffer. Returns false (and fails the connection) on an I/O error. */
     private boolean writeBuffer(RespOut b) {
         try {
-            if (tlsOut != null) {
-                tlsOut.write(b.buf, 0, b.pos);
-                tlsOut.flush();
+            if (streamOut != null) {
+                streamOut.write(b.buf, 0, b.pos);
+                streamOut.flush();
                 return true;
             }
             ByteBuffer bb = view(b.buf);
@@ -544,8 +592,8 @@ public class Connection implements AutoCloseable {
         try {
             for (;;) {
                 int n;
-                if (tlsIn != null) {
-                    n = tlsIn.read(buf, lim, buf.length - lim);
+                if (streamIn != null) {
+                    n = streamIn.read(buf, lim, buf.length - lim);
                 } else {
                     bb.limit(buf.length).position(lim);
                     n = channel.read(bb);
@@ -728,6 +776,9 @@ public class Connection implements AutoCloseable {
     }
 
     private void shutdown(Throwable cause) {
+        if (webSocket != null) {
+            webSocket.sendClose();
+        }
         try {
             // The plain socket first: closing a TLS socket sends a close_notify, which can wait behind a blocked write.
             channel.close();

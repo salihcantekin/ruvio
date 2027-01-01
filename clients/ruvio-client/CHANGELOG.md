@@ -4,6 +4,7 @@ Notable changes to the Rust client crate `ruvio-client`. New entries go under "U
 
 ## Unreleased
 
+- `ClientOptions::websocket_url` connects over a WebSocket (`ws://`, or `wss://` with the `tls` feature) to the server's HTTP gateway, for networks where only HTTP gets through. It is a new field, so code that builds `ClientOptions` without `..ClientOptions::default()` has to add it.
 - Documentation: the README says from which version the outage fallback is available.
 - `with_fallback(call, fallback)` and `Error::is_outage`. Runs the fallback only when Ruvio is unreachable or not serving (failed or closed connection, timeout, `LOADING`, `MASTERDOWN`, `CLUSTERDOWN`); other errors propagate as before. Nothing changes for existing calls (issue #510).
 

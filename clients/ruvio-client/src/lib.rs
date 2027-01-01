@@ -22,7 +22,8 @@
 //! ```
 //!
 //! Use [`ClientOptions`] with [`Client::connect_with`] for a password, a logical database,
-//! timeouts and reconnect behaviour.
+//! timeouts and reconnect behaviour. [`ClientOptions::websocket_url`] connects through the
+//! server's HTTP gateway instead.
 //!
 //! # Return conventions
 //!
@@ -99,6 +100,7 @@ mod test_support;
 mod tls;
 mod ttl;
 mod value;
+mod websocket;
 
 pub use client::{Client, ClientOptions, ConnectionNotice, Durability, ReadPolicy, SetMode};
 

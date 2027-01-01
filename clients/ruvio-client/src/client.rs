@@ -137,6 +137,15 @@ pub struct ClientOptions {
     /// connect time, on every reconnect and after a `READONLY` reply. The same `AUTH`
     /// credentials are sent to the coordinators and the data node. Defaults to `None`.
     pub sentinel_master: Option<String>,
+    /// When set, the client connects to the server's HTTP gateway over a WebSocket at this
+    /// `ws://host[:port][/path]` or `wss://...` address, and [`Self::host`] and [`Self::port`]
+    /// are not used. The port defaults to 80 or 443 and an empty path to `/ws`. A password is
+    /// required; it (with [`Self::username`]) is sent as the bearer token of the upgrade
+    /// request, and no `AUTH` follows. `wss` needs the `tls` cargo feature and takes its
+    /// settings from [`Self::tls`]. The connection is to one server: [`Self::seeds`],
+    /// [`Self::sentinel_master`] and a replica [`Self::read_policy`] are refused, and cluster
+    /// discovery and [`Self::follow_primary`] do nothing. Defaults to `None`.
+    pub websocket_url: Option<String>,
 }
 
 /// The replicas a connection waits for before its replies are released; see
@@ -388,6 +397,7 @@ impl Default for ClientOptions {
             tls: None,
             follow_primary: true,
             sentinel_master: None,
+            websocket_url: None,
         }
     }
 }
@@ -597,7 +607,15 @@ impl Client {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn connect_with(options: ClientOptions) -> Result<Self, Error> {
+    pub fn connect_with(mut options: ClientOptions) -> Result<Self, Error> {
+        if let Some(url) = &options.websocket_url {
+            let target = crate::websocket::check(url, &options)?;
+
+            // Reconnects and connection notices name the gateway.
+            (options.host, options.port) = (target.host, target.port);
+            options.discover_cluster = false;
+        }
+
         let mut addresses = options.addresses();
 
         if addresses.iter().any(|(host, _)| host.is_empty()) {

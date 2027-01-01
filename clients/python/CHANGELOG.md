@@ -4,6 +4,7 @@ Notable changes to the Python client `ruvio-client` on PyPI. New entries go unde
 
 ## Unreleased
 
+- `ws://` and `wss://` addresses, through `from_url` or `websocket_url=`, connect the sync and the asyncio client to the server's HTTP gateway over a WebSocket. One server only and a password is required. TCP and TLS connections are unchanged.
 - Documentation: the README says from which version the outage fallback is available.
 - `ruvio.with_fallback`, `ruvio.asyncio.with_fallback` and `ruvio.is_outage`. Runs the fallback only when Ruvio is unreachable or not serving (failed or closed connection, timeout, `LOADING`, `MASTERDOWN`, `CLUSTERDOWN`); other errors propagate as before. Nothing changes for existing calls (issue #510).
 

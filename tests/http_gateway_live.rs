@@ -133,6 +133,95 @@ fn wait_for_status(address: &str, path: &str, expected: u16) {
     }
 }
 
+/// RESP through the gateway, each write in one masked frame.
+struct WebSocket(BufReader<TcpStream>);
+
+impl WebSocket {
+    fn open(address: &str, headers: &str) -> Result<Self, u16> {
+        let mut http = Http::connect(address).unwrap();
+        let (status, _) = http
+            .request(
+                &format!(
+                    "GET /ws HTTP/1.1\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\n\
+                     Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=={headers}"
+                ),
+                "",
+            )
+            .unwrap();
+
+        if status == 101 {
+            Ok(Self(http.0))
+        } else {
+            Err(status)
+        }
+    }
+
+    fn send_frame(&mut self, first: u8, payload: &[u8]) {
+        let mask = [1, 2, 3, 4];
+        let mut frame = vec![first, 0x80 | 127];
+
+        // The longest length form is fine for any payload here; controls need the short one.
+        if first & 8 == 0 {
+            frame.extend((payload.len() as u64).to_be_bytes());
+        } else {
+            frame[1] = 0x80 | payload.len() as u8;
+        }
+        frame.extend(mask);
+        frame.extend(payload.iter().zip(mask.iter().cycle()).map(|(b, m)| b ^ m));
+        self.0.get_mut().write_all(&frame).unwrap();
+    }
+
+    fn send(&mut self, commands: &[&[&str]]) {
+        let mut payload = String::new();
+
+        for command in commands {
+            payload += &format!("*{}\r\n", command.len());
+            for part in *command {
+                payload += &format!("${}\r\n{part}\r\n", part.len());
+            }
+        }
+        self.send_frame(0x82, payload.as_bytes());
+    }
+
+    fn frame(&mut self) -> (u8, Vec<u8>) {
+        let mut header = [0; 2];
+
+        self.0.read_exact(&mut header).unwrap();
+        let length = match header[1] {
+            126 => {
+                let mut length = [0; 2];
+
+                self.0.read_exact(&mut length).unwrap();
+                u64::from(u16::from_be_bytes(length))
+            }
+            127 => {
+                let mut length = [0; 8];
+
+                self.0.read_exact(&mut length).unwrap();
+                u64::from_be_bytes(length)
+            }
+            short => u64::from(short),
+        };
+        let mut payload = vec![0; length as usize];
+
+        self.0.read_exact(&mut payload).unwrap();
+        (header[0], payload)
+    }
+
+    /// Reads messages until they add up to `expected`.
+    fn expect(&mut self, expected: &str) {
+        let mut received = Vec::new();
+
+        while received.len() < expected.len() {
+            let (first, payload) = self.frame();
+
+            assert_eq!(first, 0x82);
+            received.extend(payload);
+        }
+        assert_eq!(String::from_utf8_lossy(&received), expected);
+    }
+}
+
 const TOKEN: &str = "\r\nAuthorization: Bearer secret";
 
 #[test]
@@ -438,4 +527,84 @@ fn the_gateway_reaches_a_tls_server() {
         gateway.http().post("/", TOKEN, &json!(["PING"])).1,
         json!({"result": "PONG"})
     );
+}
+
+#[test]
+fn a_websocket_is_a_server_connection_of_its_own() {
+    let server = Server::start_with(&[("RUVIO_REQUIREPASS", "secret")]);
+    let gateway = Gateway::start(&server.address, &[], &[]);
+    let mut first = WebSocket::open(&gateway.address, TOKEN).ok().unwrap();
+    let mut second = WebSocket::open(&gateway.address, TOKEN).ok().unwrap();
+
+    first.send(&[&["SET", "k", "1"], &["MULTI"], &["INCR", "k"], &["EXEC"]]);
+    first.expect("+OK\r\n+OK\r\n+QUEUED\r\n*1\r\n:2\r\n");
+    first.send(&[&["SELECT", "1"], &["EXISTS", "k"]]);
+    first.expect("+OK\r\n:0\r\n");
+    second.send(&[&["EXISTS", "k"]]);
+    second.expect(":1\r\n");
+
+    first.send(&[&["SELECT", "0"], &["BLPOP", "jobs", "15"]]);
+    first.expect("+OK\r\n");
+    second.send(&[&["RPUSH", "jobs", "one"]]);
+    second.expect(":1\r\n");
+    first.expect("*2\r\n$4\r\njobs\r\n$3\r\none\r\n");
+
+    first.send(&[&["SUBSCRIBE", "news"]]);
+    first.expect("*3\r\n$9\r\nsubscribe\r\n$4\r\nnews\r\n:1\r\n");
+    second.send(&[&["PUBLISH", "news", "hello"]]);
+    second.expect(":1\r\n");
+    first.expect("*3\r\n$7\r\nmessage\r\n$4\r\nnews\r\n$5\r\nhello\r\n");
+
+    let large = "v".repeat(300_000);
+
+    second.send(&[&["SET", "large", &large], &["GET", "large"]]);
+    second.expect(&format!("+OK\r\n$300000\r\n{large}\r\n"));
+
+    second.send_frame(0x89, b"there?");
+    assert_eq!(second.frame(), (0x8a, b"there?".to_vec()));
+    second.send_frame(0x88, &1000_u16.to_be_bytes());
+    assert_eq!(second.frame(), (0x88, 1000_u16.to_be_bytes().to_vec()));
+}
+
+#[test]
+fn a_websocket_needs_a_credential_and_a_free_place() {
+    let server = Server::start_with(&[("RUVIO_REQUIREPASS", "secret")]);
+    let gateway = Gateway::start(
+        &server.address,
+        &[],
+        &[("RUVIO_GATEWAY_MAX_WEBSOCKETS", "1")],
+    );
+    let open = |headers| WebSocket::open(&gateway.address, headers);
+
+    assert_eq!(open("").err(), Some(401));
+    assert_eq!(open("\r\nAuthorization: Bearer wrong").err(), Some(401));
+    assert_eq!(status_of(&gateway.address, "/ws"), Some(426));
+    let held = open(TOKEN).ok().unwrap();
+
+    assert_eq!(open(TOKEN).err(), Some(503));
+    drop(held);
+    let deadline = Instant::now() + DEADLINE;
+
+    while open(TOKEN).is_err() {
+        assert!(Instant::now() < deadline, "the place never became free");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_websocket_to_a_server_without_a_password_is_refused() {
+    let server = Server::start();
+    let gateway = Gateway::start(&server.address, &[], &[]);
+
+    assert_eq!(WebSocket::open(&gateway.address, TOKEN).err(), Some(401));
+}
+
+#[test]
+fn a_websocket_closes_with_its_server() {
+    let server = Server::start_with(&[("RUVIO_REQUIREPASS", "secret")]);
+    let gateway = Gateway::start(&server.address, &[], &[]);
+    let mut socket = WebSocket::open(&gateway.address, TOKEN).ok().unwrap();
+
+    drop(server);
+    assert_eq!(socket.frame(), (0x88, 1001_u16.to_be_bytes().to_vec()));
 }

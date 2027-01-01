@@ -149,7 +149,9 @@ public sealed class RuvioConnection : IRuvioConnection
     /// <returns>The open connection. Dispose it when finished.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
     /// <exception cref="System.Net.Sockets.SocketException">The server cannot be reached.</exception>
-    /// <exception cref="RuvioException">The server refuses <c>AUTH</c> or <c>SELECT</c>.</exception>
+    /// <exception cref="RuvioException">The server refuses <c>AUTH</c> or <c>SELECT</c>, or the WebSocket gateway refuses the credentials.</exception>
+    /// <exception cref="ArgumentException">An option cannot be used, for example with <see cref="RuvioClientOptions.WebSocketUrl"/>.</exception>
+    /// <exception cref="IOException">The WebSocket upgrade fails.</exception>
     /// <example>
     /// <code>
     /// await using var connection = await RuvioConnection.ConnectAsync(new RuvioClientOptions
@@ -169,6 +171,12 @@ public sealed class RuvioConnection : IRuvioConnection
         ArgumentNullException.ThrowIfNull(options);
 
         RuvioClientOptions ownedOptions = CopyOptions(options, options.Database);
+
+        if (ownedOptions.WebSocketUrl is not null)
+        {
+            WebSocketTransport.Prepare(ownedOptions);
+        }
+
         RuvioClient initialClient = await RuvioClient.ConnectClientAsync(ownedOptions, cancellationToken)
             .ConfigureAwait(false);
 
@@ -329,6 +337,7 @@ public sealed class RuvioConnection : IRuvioConnection
     {
         Host = options.Host,
         Port = options.Port,
+        WebSocketUrl = options.WebSocketUrl,
         Seeds = options.Seeds is { Count: > 0 } ? [.. options.Seeds] : [],
         Username = options.Username,
         Password = options.Password,

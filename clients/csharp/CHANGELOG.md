@@ -4,6 +4,7 @@ Notable changes to the C# packages `Ruvio.Client` and `Ruvio.Client.AspNetCore`,
 
 ## Unreleased
 
+- `RuvioClientOptions.WebSocketUrl` connects over a `ws://` or `wss://` WebSocket to the server's HTTP gateway, and `AddRuvioClient(IConfiguration)` reads it from the `WebSocketUrl` key.
 - Documentation: the README says from which version `RuvioOutageOptions.ExecuteAsync` is available.
 
 ## 0.6.0 - 2026-12-22

@@ -51,7 +51,7 @@ from .._tls import make_context
 from .._blocking import FOREVER, blocking_wait, pipeline_wait
 from .._cluster import ReadPolicy, policy_code
 from .._follow import MASTER, ROUNDS, WAITS, Address, parse_master_addr, parse_role, probe_wait
-from ..client import _SUB_KINDS, _message, _Options, _parse_seeds, parse_url
+from ..client import _SUB_KINDS, _message, _Options, _parse_seeds, _websocket_options, parse_url
 from ..errors import ConnectionError, LockError, NoScriptError, ProtocolError, ResponseError, RuvioError, TimeoutError, WatchError
 
 __all__ = ["Ruvio", "Pipeline", "PubSub", "Lock"]
@@ -310,7 +310,11 @@ async def _dial(
     loop = asyncio.get_running_loop()
     parser = make_parser(opts.parser or "auto")
     try:
-        if opts.unix_socket_path:
+        if opts.websocket_url is not None:
+            from ._websocket import connect  # noqa: PLC0415 - it subclasses _Proto of this module
+
+            coro = connect(opts, parser, loop, on_push)
+        elif opts.unix_socket_path:
             coro = loop.create_unix_connection(lambda: _Proto(parser, loop, on_push), opts.unix_socket_path)
         else:
             if opts.tls_context is not None:
@@ -550,6 +554,8 @@ class Ruvio(Commands):
             coordinators: the client asks each with ``SENTINEL get-master-addr-by-name`` and confirms the answer with
             ``ROLE``; the first connect fails with :class:`ruvio.ProtocolError` when none names a primary.
             Needs ``follow_primary``.
+        websocket_url: ``ws://`` or ``wss://`` address of the HTTP gateway, used instead of ``host``/``port``
+            (``from_url`` takes the same address). Needs a password; one server only.
 
     The connection opens on the first command, or on ``await client.connect()`` / ``async with``.
 
@@ -598,6 +604,7 @@ class Ruvio(Commands):
         tls_key_file: Optional[str] = None,
         tls_server_name: Optional[str] = None,
         tls_insecure_skip_verify: bool = False,
+        websocket_url: Optional[str] = None,
     ) -> None:
         """Creates the client (nothing is connected yet). See the class docstring for every argument.
 
@@ -629,12 +636,26 @@ class Ruvio(Commands):
             tls_key_file: PEM private key of ``tls_cert_file``; may be left out when the key is in the certificate file.
             tls_server_name: The name the certificate carries, when it differs from the host.
             tls_insecure_skip_verify: Accept any certificate and skip the host name check (throwaway tests only).
+            websocket_url: ``ws://`` or ``wss://`` address of the HTTP gateway, used instead of ``host``/``port``.
+                Needs a password, and reaches one server only.
 
         Raises:
             ValueError: A seed has an empty host or a port outside 1-65535, ``read_policy`` is unknown, or
                 ``sentinel_master`` is empty or combined with ``unix_socket_path``.
         """
         seed_list = _parse_seeds(seeds)
+        if websocket_url is not None:
+            excluded = {
+                "unix_socket_path": unix_socket_path,
+                "seeds": seed_list,
+                "sentinel_master": sentinel_master is not None,
+                "cluster": cluster,
+                "read_policy": policy_code(read_policy),
+            }
+            websocket_url, host, port, username, password, tls = _websocket_options(
+                websocket_url, username, password, tls, excluded
+            )
+            follow_primary = False
         if seed_list:
             if unix_socket_path:
                 raise ValueError("seeds cannot be combined with unix_socket_path")
@@ -669,6 +690,7 @@ class Ruvio(Commands):
                 sentinel_master=sentinel_master,
                 tls_context=tls_context,
                 tls_server_name=tls_server_name,
+                websocket_url=websocket_url,
             )
         )
         self._decode = decode_responses

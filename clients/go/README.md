@@ -268,6 +268,29 @@ c, err := ruvio.Connect(ctx, ruvio.Options{
 })
 ```
 
+## Over HTTP (WebSocket)
+
+Where only HTTP can reach the server, connect through the
+[HTTP gateway](../../docs/HTTP_GATEWAY.md) with `Options.WebSocketURL`. Commands, pipelines,
+transactions, blocking commands and Pub/Sub are used as over TCP.
+
+```go
+c, err := ruvio.Connect(ctx, ruvio.Options{
+    WebSocketURL: "wss://gateway.example.com", // the path defaults to /ws
+    Password:     os.Getenv("RUVIO_PASSWORD"),
+})
+```
+
+- A password is required, from `Password` (with `Username` for an ACL user) or from
+  `user:password@` in the URL. It is sent with the upgrade request, so no `AUTH` follows. It must
+  be visible ASCII without spaces. `ws://` sends it unencrypted.
+- `wss://` uses `Options.TLS`, or the system roots when it is nil. A custom `Options.Dial`
+  supplies the TCP connection and the client runs TLS on it (unless `Dial` returns a `*tls.Conn`).
+- `WebSocketURL` replaces `Addr`. It reaches one server: `Cluster`, `Seeds`, `SentinelMaster` and
+  `ReadPolicy` are refused, and no failover is followed.
+- It is slower than TCP: the gateway relays every byte, frames are masked, and each connection
+  is read by a background goroutine so that the gateway's pings are answered while it is idle.
+
 ## Cluster
 
 ```go

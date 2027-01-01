@@ -8,6 +8,7 @@ Current numbers are on the [performance](https://ruviodb.com/benchmarks/) and [m
 
 | Date | Record | What it measured |
 | --- | --- | --- |
+| 2027-01-01 | [HTTP gateway: WebSocket](2027-01-01-gateway-websocket.md) | RESP over a WebSocket through `ruvio gateway` against RESP on one cloud machine |
 | 2027-01-01 | [HTTP gateway](2027-01-01-http-gateway.md) | Requests per second, latency and memory of `ruvio gateway` against RESP on one cloud machine |
 | 2026-12-23 | [Azure 24-hour soak, second run](2026-12-23-azure-24h-soak.md) | 23 hours of load and 80 faults after the fixes that followed the first run: 14 criteria passed, 4 failed (four clean service stops, since traced to Ubuntu's automatic update, and what followed them; memory growth in two processes) and 1 was not measured; `durable` lost nothing and the run did not pass |
 | 2026-11-28 | [Azure 24-hour soak](2026-11-28-azure-24h-soak.md) | 23 hours of load and 80 faults on a three-node cluster with a coordinator: 13 of 19 criteria passed, five failed (slot-move anomalies, unexplained failovers, memory growth) and one was not measured; the run did not pass |

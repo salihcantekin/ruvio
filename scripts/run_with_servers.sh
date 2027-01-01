@@ -31,6 +31,10 @@
 # also demands a client certificate (+101), certificates from scripts/make_test_tls.sh. Exports
 # RUVIO_TLS_ADDR / RUVIO_TLS_CLIENT_AUTH_ADDR and the PEM files RUVIO_TLS_CA / RUVIO_TLS_CLIENT_CERT /
 # RUVIO_TLS_CLIENT_KEY.
+# The HTTP gateway for the client WebSocket tests: a server with the password "gateway-secret"
+# (<base-port>+130), its gateway (+131) and a TLS front for it (+132, scripts/tls_proxy.py with the
+# certificate of the TLS servers). Exports RUVIO_WS_URL (ws://...), RUVIO_WSS_URL (wss://..., trust
+# RUVIO_TLS_CA) and RUVIO_WS_PASSWORD.
 # The repository ruvio.example.toml is copied, never edited.
 #
 # Each port must answer PING with PONG from the server this script started
@@ -215,6 +219,13 @@ RUVIO_TLS_CERT="$work/tls/server.pem" RUVIO_TLS_KEY="$work/tls/server.key" \
   "$binary" --config "$work/standalone.toml" --address "127.0.0.1:$((base + 101))" --data-dir "$work/tls-client-auth" >"$work/tls-client-auth.log" 2>&1 &
 pids+=("$!")
 
+# The HTTP gateway and its TLS front (see the header).
+RUVIO_REQUIREPASS=gateway-secret RUVIO_HTTP_ADDR="127.0.0.1:$((base + 131))" \
+  "$binary" --config "$work/standalone.toml" --address "127.0.0.1:$((base + 130))" --data-dir "$work/gateway" >"$work/gateway.log" 2>&1 &
+pids+=("$!")
+python3 "$root/scripts/tls_proxy.py" "$((base + 132))" "$((base + 131))" "$work/tls/server.pem" "$work/tls/server.key" >"$work/tls-proxy.log" 2>&1 &
+pids+=("$!")
+
 ready() {
   python3 "$root/scripts/_ruvio.py" wait-ready --timeout 30 --port "$@"
 }
@@ -256,6 +267,9 @@ ready "$((base + 100))" --pid "${pids[16]}" --data-dir "$work/tls-server" --tls-
 ready "$((base + 101))" --pid "${pids[17]}" --data-dir "$work/tls-client-auth" --tls-ca "$work/tls/ca.pem" \
   --tls-cert "$work/tls/client.pem" --tls-key "$work/tls/client.key"
 
+curl --silent --show-error --fail --noproxy 127.0.0.1 --cacert "$work/tls/ca.pem" --retry 60 --retry-delay 1 --retry-max-time 30 \
+  --retry-all-errors --max-time 5 --output /dev/null "https://127.0.0.1:$((base + 132))/health"
+
 export RUVIO_ADDR="127.0.0.1:$base"
 export RUVIO_TEST_ADDR="127.0.0.1:$base"
 export RUVIO_CLUSTER_ADDR="127.0.0.1:$((base + 10))"
@@ -277,6 +291,9 @@ export RUVIO_TLS_CLIENT_AUTH_ADDR="127.0.0.1:$((base + 101))"
 export RUVIO_TLS_CA="$work/tls/ca.pem"
 export RUVIO_TLS_CLIENT_CERT="$work/tls/client.pem"
 export RUVIO_TLS_CLIENT_KEY="$work/tls/client.key"
+export RUVIO_WS_URL="ws://127.0.0.1:$((base + 131))/ws"
+export RUVIO_WSS_URL="wss://127.0.0.1:$((base + 132))/ws"
+export RUVIO_WS_PASSWORD=gateway-secret
 # The servers run on throwaway copies of the config file, so live tests may rewrite it.
 export RUVIO_TEST_CONFIG_REWRITE=1
 "$@"

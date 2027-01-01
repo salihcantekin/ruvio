@@ -1,4 +1,5 @@
-//! TLS for a connection: the options, and the stream type a connection reads and writes.
+//! TLS for a connection: the options, and the stream type a connection reads and writes,
+//! which also carries the WebSocket transport.
 //!
 //! Plain TCP stays the default and costs nothing extra. TLS needs the `tls` cargo feature;
 //! without it, asking for TLS fails the connect with [`Error::Protocol`].
@@ -6,9 +7,11 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use crate::client::ClientOptions;
 use crate::error::Error;
+use crate::websocket::{self, WebSocket, Wire};
 
 /// How a TLS connection verifies the server and, optionally, proves who it is.
 ///
@@ -54,11 +57,13 @@ impl fmt::Debug for TlsOptions {
     }
 }
 
-/// The socket under a connection: plain TCP, or TCP wrapped in a TLS session.
+/// The socket under a connection: plain TCP, TCP wrapped in a TLS session, or a WebSocket over
+/// either.
 pub(crate) enum Stream {
     Plain(TcpStream),
     #[cfg(feature = "tls")]
     Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+    WebSocket(Box<WebSocket<Stream>>),
 }
 
 impl Stream {
@@ -67,11 +72,43 @@ impl Stream {
             Stream::Plain(socket) => socket,
             #[cfg(feature = "tls")]
             Stream::Tls(session) => &session.sock,
+            Stream::WebSocket(socket) => socket.wire().socket(),
         }
     }
 
     pub(crate) fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         self.socket().set_read_timeout(timeout)
+    }
+
+    /// Opens the WebSocket at `url` over `socket`, with TLS first for `wss`. The handshakes
+    /// end before `deadline`.
+    pub(crate) fn websocket(
+        socket: TcpStream,
+        url: &str,
+        options: &ClientOptions,
+        deadline: Instant,
+    ) -> Result<Self, Error> {
+        let target = websocket::check(url, options)?;
+        let token = websocket::token(options)?;
+        // A zero timeout is refused by the socket.
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(1));
+
+        socket.set_write_timeout(Some(left))?;
+
+        let stream = if target.secure {
+            let tls = options.tls.clone().unwrap_or_default();
+
+            Self::tls(socket, &target.host, &tls, left)?
+        } else {
+            Stream::Plain(socket)
+        };
+        let upgraded = websocket::upgrade(stream, &target, &token, deadline)?;
+
+        upgraded.wire().socket().set_write_timeout(None)?;
+
+        Ok(Stream::WebSocket(Box::new(upgraded)))
     }
 
     /// Wraps `socket` in a TLS session for `host` and finishes the handshake, so a rejected
@@ -104,6 +141,7 @@ impl Read for Stream {
             Stream::Plain(socket) => socket.read(buffer),
             #[cfg(feature = "tls")]
             Stream::Tls(session) => session.read(buffer),
+            Stream::WebSocket(socket) => socket.read(buffer),
         }
     }
 }
@@ -114,6 +152,7 @@ impl Write for Stream {
             Stream::Plain(socket) => socket.write(buffer),
             #[cfg(feature = "tls")]
             Stream::Tls(session) => session.write(buffer),
+            Stream::WebSocket(socket) => socket.write(buffer),
         }
     }
 
@@ -122,7 +161,22 @@ impl Write for Stream {
             Stream::Plain(socket) => socket.flush(),
             #[cfg(feature = "tls")]
             Stream::Tls(session) => session.flush(),
+            Stream::WebSocket(socket) => socket.flush(),
         }
+    }
+}
+
+impl Wire for Stream {
+    fn read_timeout(&self) -> Option<Duration> {
+        self.socket().read_timeout().ok().flatten()
+    }
+
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.socket().set_read_timeout(timeout)
+    }
+
+    fn stop_blocking(&self) -> bool {
+        self.socket().set_nonblocking(true).is_ok()
     }
 }
 

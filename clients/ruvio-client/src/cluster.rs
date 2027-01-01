@@ -432,13 +432,22 @@ impl Connection {
         let mut last_error = None;
 
         for address in (host, port).to_socket_addrs()? {
+            let started = Instant::now();
+
             match TcpStream::connect_timeout(&address, options.connect_timeout) {
                 Ok(stream) => {
                     stream.set_nodelay(true)?;
 
-                    let stream = match &options.tls {
-                        Some(tls) => Stream::tls(stream, host, tls, options.connect_timeout)?,
-                        None => Stream::Plain(stream),
+                    let stream = match (&options.websocket_url, &options.tls) {
+                        (Some(url), _) => {
+                            let deadline = started + options.connect_timeout;
+
+                            Stream::websocket(stream, url, options, deadline)?
+                        }
+                        (None, Some(tls)) => {
+                            Stream::tls(stream, host, tls, options.connect_timeout)?
+                        }
+                        (None, None) => Stream::Plain(stream),
                     };
 
                     // Back to the command timeout (or none) after the handshake's.
@@ -453,7 +462,13 @@ impl Connection {
                         timeout: options.command_timeout,
                     };
 
-                    if let Some(password) = options.password.clone() {
+                    // A WebSocket is already logged in: the gateway did `AUTH` at the upgrade.
+                    let password = options
+                        .password
+                        .clone()
+                        .filter(|_| options.websocket_url.is_none());
+
+                    if let Some(password) = password {
                         let reply = if let Some(username) = options.username.clone() {
                             connection.send(&["AUTH", &username, &password])?
                         } else {
