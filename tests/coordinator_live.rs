@@ -208,10 +208,12 @@ impl Group {
             .collect::<Vec<_>>()
             .join(",\n");
 
+        // Paths in single quotes, here and below: TOML reads the backslashes of a Windows path
+        // in double quotes as escapes.
         std::fs::write(
             &config,
             format!(
-                "id = {}\nlisten = \"{}\"\ndata_dir = \"{}\"\npeers = [{peers}]\nsecret = \"{SECRET}\"\n\
+                "id = {}\nlisten = \"{}\"\ndata_dir = '{}'\npeers = [{peers}]\nsecret = \"{SECRET}\"\n\
                  ping_interval_ms = 200\n{down_after}{extra}\n\n[[groups]]\nname = \"main\"\n\
                  members = [\n{members}\n]\n",
                 index + 1,
@@ -1190,7 +1192,7 @@ fn a_failover_in_one_group_moves_the_redirects_of_the_others() {
     std::fs::write(
         &config,
         format!(
-            "id = 1\nlisten = \"{coordinator}\"\ndata_dir = \"{}\"\npeers = [\"1@{coordinator}\"]\n\
+            "id = 1\nlisten = \"{coordinator}\"\ndata_dir = '{}'\npeers = [\"1@{coordinator}\"]\n\
              secret = \"{SECRET}\"\nping_interval_ms = 200\ndown_after_ms = 1000\n\n\
              [[groups]]\nname = \"a\"\nshards = 1\nslots = [\"0-8191\"]\nmembers = [{}]\n\n\
              [[groups]]\nname = \"b\"\nshards = 1\nslots = [\"8192-16383\"]\nmembers = [{}]\n",
@@ -1334,7 +1336,7 @@ impl TwoGroups {
         std::fs::write(
             &config,
             format!(
-                "id = 1\nlisten = \"{coordinator}\"\ndata_dir = \"{}\"\npeers = [\"1@{coordinator}\"]\n\
+                "id = 1\nlisten = \"{coordinator}\"\ndata_dir = '{}'\npeers = [\"1@{coordinator}\"]\n\
                  secret = \"{SECRET}\"\nping_interval_ms = 200\ndown_after_ms = 1000\n\n\
                  [[groups]]\nname = \"a\"\nshards = 1\nslots = [\"{a_slots}\"]\nmembers = [{}]\n\n\
                  [[groups]]\nname = \"b\"\nshards = {b_shards}\nslots = [\"{b_slots}\"]\nmembers = [{}]\n",
@@ -2629,7 +2631,7 @@ impl TestTls {
     /// The coordinator settings: TLS on its port, to the other coordinators and to the nodes.
     fn coordinator_settings(&self) -> String {
         format!(
-            "tls_cert = \"{}\"\ntls_key = \"{}\"\ntls_ca = \"{}\"\nnode_tls = true",
+            "tls_cert = '{}'\ntls_key = '{}'\ntls_ca = '{}'\nnode_tls = true",
             self.cert.display(),
             self.key.display(),
             self.ca.display()
