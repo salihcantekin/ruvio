@@ -19,6 +19,9 @@ ignore = [
     # released binary. Remove these entries when iai-callgrind drops the crates.
     { id = "RUSTSEC-2025-0141", reason = "bincode 1.x, dev-dependency only (iai-callgrind)" },
     { id = "RUSTSEC-2026-0173", reason = "proc-macro-error2, dev-dependency only (iai-callgrind-macros)" },
+    # Also an "unmaintained" notice, not a vulnerability, and no fixed version exists. It comes with
+    # openraft 0.9 (the coordinator). Remove this entry when openraft drops the crate.
+    { id = "RUSTSEC-2026-0543", reason = "chrono, through openraft 0.9" },
 ]
 
 [licenses]
