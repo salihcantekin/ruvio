@@ -100,10 +100,10 @@ public static class RuvioServiceCollectionExtensions
     /// Binds <see cref="RuvioClientOptions"/> from configuration and registers a singleton <see cref="RuvioClient"/>.
     /// </summary>
     /// <param name="services">The service collection.</param>
-    /// <param name="configuration">A configuration section whose keys are option names: <c>Host</c>, <c>Port</c>, <c>Seeds</c> (an array of <c>host:port</c> strings), <c>Username</c>, <c>Password</c>, <c>Database</c>, <c>ConnectTimeout</c>, <c>MaxInFlightRequests</c>, <c>DedicatedReaderThread</c>, <c>DiscoverCluster</c>, <c>Reconnect</c>, <c>MaxReconnectAttempts</c>, <c>ReconnectBaseDelay</c> and <c>ReconnectMaxDelay</c>, plus the TLS keys <c>Tls</c> (true turns TLS on), <c>TlsServerName</c>, <c>TlsCaFile</c>, <c>TlsClientCertFile</c>, <c>TlsClientKeyFile</c> (PEM files) and <c>TlsInsecureSkipVerify</c>. Missing keys keep the defaults. Time spans use the <c>hh:mm:ss</c> form.</param>
+    /// <param name="configuration">A configuration section whose keys are option names: <c>Host</c>, <c>Port</c>, <c>WebSocketUrl</c>, <c>Seeds</c> (an array of <c>host:port</c> strings), <c>Username</c>, <c>Password</c>, <c>Database</c>, <c>ConnectTimeout</c>, <c>MaxInFlightRequests</c>, <c>DedicatedReaderThread</c>, <c>DiscoverCluster</c>, <c>Reconnect</c>, <c>MaxReconnectAttempts</c>, <c>ReconnectBaseDelay</c> and <c>ReconnectMaxDelay</c>, plus the TLS keys <c>Tls</c> (true turns TLS on), <c>TlsServerName</c>, <c>TlsCaFile</c>, <c>TlsClientCertFile</c>, <c>TlsClientKeyFile</c> (PEM files) and <c>TlsInsecureSkipVerify</c>. Missing keys keep the defaults. Time spans use the <c>hh:mm:ss</c> form.</param>
     /// <returns>The same collection, for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="services"/> or <paramref name="configuration"/> is null.</exception>
-    /// <exception cref="FormatException">A numeric, boolean or time value in the section cannot be parsed (raised when the options are first read).</exception>
+    /// <exception cref="FormatException">A numeric, boolean, time or URL value in the section cannot be parsed (raised when the options are first read).</exception>
     /// <example>
     /// <code>
     /// builder.Services.AddRuvioClient(builder.Configuration.GetSection("Ruvio"));
@@ -129,6 +129,9 @@ public static class RuvioServiceCollectionExtensions
 
         if (Number(configuration, "Port") is { } port)
             options.Port = port;
+
+        if (configuration["WebSocketUrl"] is { Length: > 0 } url)
+            options.WebSocketUrl = new Uri(url);
 
         List<string>? seeds = null;
 

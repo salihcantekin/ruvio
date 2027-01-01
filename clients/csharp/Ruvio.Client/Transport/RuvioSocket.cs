@@ -7,7 +7,7 @@ using System.Security.Cryptography.X509Certificates;
 
 namespace Ruvio.Client;
 
-/// <summary>One TCP socket with its reader. Replies are returned as values; errors do not throw.</summary>
+/// <summary>One connection (a TCP socket or a WebSocket) with its reader. Replies are returned as values; errors do not throw.</summary>
 internal sealed class RuvioSocket : IDisposable
 {
     private static readonly ActivitySource Activities = new("Ruvio.Client");
@@ -20,7 +20,7 @@ internal sealed class RuvioSocket : IDisposable
         "ruvio_client_socket_write_calls");
     private static readonly Counter<long> SocketWrittenBytes = Meter.CreateCounter<long>(
         "ruvio_client_socket_written_bytes", "By");
-    private readonly TcpClient _tcp;
+    private readonly TcpClient? _tcp;
     private readonly Stream _stream;
     private readonly bool _dedicatedReader;
     private readonly RespReader _reader;
@@ -36,12 +36,12 @@ internal sealed class RuvioSocket : IDisposable
     private volatile bool _broken;
     private volatile bool _disposed;
 
-    private RuvioSocket(TcpClient tcp, Stream? secure, string host, int port, int maxInFlight, bool dedicatedReader, TimeSpan commandTimeout)
+    private RuvioSocket(TcpClient? tcp, Stream? secure, string host, int port, int maxInFlight, bool dedicatedReader, TimeSpan commandTimeout)
     {
         _commandTimeout = commandTimeout;
         _tcp = tcp;
         _dedicatedReader = dedicatedReader;
-        _stream = secure ?? (dedicatedReader ? new BlockingSocketStream(tcp.Client) : tcp.GetStream());
+        _stream = secure ?? (dedicatedReader ? new BlockingSocketStream(tcp!.Client) : tcp!.GetStream());
         _reader = new RespReader(_stream);
         Host = host;
         Port = port;
@@ -65,8 +65,9 @@ internal sealed class RuvioSocket : IDisposable
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaxInFlightRequests);
         
-        var tcp = new TcpClient { NoDelay = true };
-        bool dedicatedReader = options.DedicatedReaderThread && !subscriber && options.Tls is null;
+        // A WebSocket brings its own TCP socket and TLS, and its gateway has already sent AUTH.
+        TcpClient? tcp = options.WebSocketUrl is null ? new TcpClient { NoDelay = true } : null;
+        bool dedicatedReader = options.DedicatedReaderThread && !subscriber && options.Tls is null && tcp is not null;
         using var connect = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         connect.CancelAfter(options.ConnectTimeout);
 
@@ -74,7 +75,11 @@ internal sealed class RuvioSocket : IDisposable
 
         try
         {
-            if (dedicatedReader)
+            if (tcp is null)
+            {
+                secure = await WebSocketTransport.ConnectAsync(options, connect.Token);
+            }
+            else if (dedicatedReader)
             {
                 // A blocking connect keeps the socket in blocking mode; it runs on a pool thread so
                 // the timeout and the caller's token still apply (disposing the client aborts it).
@@ -87,26 +92,28 @@ internal sealed class RuvioSocket : IDisposable
                 await tcp.ConnectAsync(host, port, connect.Token);
             }
 
-            if (options.Tls is { } tls)
+            if (tcp is not null && options.Tls is { } tls)
             {
                 secure = await AuthenticateAsync(tcp, host, tls, connect.Token);
             }
         }
         catch (Exception error) when (dedicatedReader && connect.Token.IsCancellationRequested && error is not OperationCanceledException)
         {
-            tcp.Dispose();
+            tcp?.Dispose();
             throw new OperationCanceledException(connect.Token);
         }
         catch
         {
             secure?.Dispose();
-            tcp.Dispose();
+            tcp?.Dispose();
             throw;
         }
 
         var connection = new RuvioSocket(tcp, secure, host, port, options.MaxInFlightRequests, dedicatedReader, options.CommandTimeout);
 
-        if (options.Password is null && options.DurabilityReplicas <= 0)
+        string? password = tcp is null ? null : options.Password;
+
+        if (password is null && options.DurabilityReplicas <= 0)
         {
             connection._initialized = true;
 
@@ -115,11 +122,11 @@ internal sealed class RuvioSocket : IDisposable
 
         try
         {
-            if (options.Password is not null)
+            if (password is not null)
             {
                 IReadOnlyList<string> auth = options.Username is null
-                    ? ["AUTH", options.Password]
-                    : ["AUTH", options.Username, options.Password];
+                    ? ["AUTH", password]
+                    : ["AUTH", options.Username, password];
 
                 await HandshakeAsync(connection, auth, dedicatedReader, cancellationToken);
             }
@@ -146,9 +153,27 @@ internal sealed class RuvioSocket : IDisposable
     }
 
     /// <summary>Wraps the connected socket in TLS and finishes the handshake, so a refused certificate fails the connect.</summary>
-    private static async Task<SslStream> AuthenticateAsync(TcpClient tcp, string host, RuvioTlsOptions tls, CancellationToken cancellationToken)
+    internal static async Task<SslStream> AuthenticateAsync(TcpClient tcp, string host, RuvioTlsOptions tls, CancellationToken cancellationToken)
     {
         var secure = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false);
+        SslClientAuthenticationOptions authentication = TlsAuthentication(host, tls);
+
+        try
+        {
+            await secure.AuthenticateAsClientAsync(authentication, cancellationToken);
+        }
+        catch
+        {
+            secure.Dispose();
+            throw;
+        }
+
+        return secure;
+    }
+
+    /// <summary>The handshake settings the TLS options ask for.</summary>
+    internal static SslClientAuthenticationOptions TlsAuthentication(string host, RuvioTlsOptions tls)
+    {
         var authentication = new SslClientAuthenticationOptions
         {
             TargetHost = tls.ServerName ?? host,
@@ -171,17 +196,7 @@ internal sealed class RuvioSocket : IDisposable
             authentication.CertificateChainPolicy = policy;
         }
 
-        try
-        {
-            await secure.AuthenticateAsClientAsync(authentication, cancellationToken);
-        }
-        catch
-        {
-            secure.Dispose();
-            throw;
-        }
-
-        return secure;
+        return authentication;
     }
 
     /// <summary>The <c>CLIENT DURABILITY</c> command the options ask for, with <c>TIMEOUT</c> only when one is set.</summary>
@@ -622,7 +637,7 @@ internal sealed class RuvioSocket : IDisposable
                 _reader.Dispose();
             
             _stream.Dispose();
-            _tcp.Dispose();
+            _tcp?.Dispose();
         }
     }
 }

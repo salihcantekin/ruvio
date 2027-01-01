@@ -48,6 +48,21 @@ public sealed class RuvioClientOptions
     public int Port { get; set; } = 6379;
 
     /// <summary>
+    /// A <c>ws://</c> or <c>wss://</c> address of the HTTP gateway, such as <c>wss://cache.example.com</c>. Null (the
+    /// default) connects over TCP. When set it replaces <see cref="Host"/> and <see cref="Port"/>, and every socket
+    /// the client opens carries the same RESP bytes over a WebSocket. The default port is 80 or 443, and an empty
+    /// path means <c>/ws</c>. A password is required, here or in the URL (<c>user:password@</c>, percent-encoded);
+    /// <see cref="Username"/> and <see cref="Password"/> win over the URL, and no <c>AUTH</c> is sent.
+    /// <para>
+    /// One server only: <see cref="Seeds"/>, <see cref="SentinelMaster"/> and <see cref="ReadPolicy"/> cannot be
+    /// combined with it, <see cref="DiscoverCluster"/> and <see cref="FollowPrimary"/> are ignored, and
+    /// <see cref="DedicatedReaderThread"/> has no effect. <see cref="Tls"/> applies to <c>wss://</c> and is refused
+    /// with <c>ws://</c>. The system proxy settings apply.
+    /// </para>
+    /// </summary>
+    public Uri? WebSocketUrl { get; set; }
+
+    /// <summary>
     /// Seed addresses as <c>host:port</c> strings (an IPv6 host in brackets, <c>[::1]:6379</c>). Empty by
     /// default. When it is not empty it replaces <see cref="Host"/> and <see cref="Port"/>: connect tries the
     /// seeds in order, one attempt each, and keeps the first that answers; a seed that cannot be reached is

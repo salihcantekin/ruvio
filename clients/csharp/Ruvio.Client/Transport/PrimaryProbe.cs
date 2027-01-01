@@ -100,6 +100,7 @@ internal static class PrimaryProbe
         Username = options.Username,
         Password = options.Password,
         Tls = options.Tls,
+        WebSocketUrl = options.WebSocketUrl,
         ConnectTimeout = options.ConnectTimeout,
         CommandTimeout = ReplyWait(options),
         MaxInFlightRequests = options.MaxInFlightRequests,

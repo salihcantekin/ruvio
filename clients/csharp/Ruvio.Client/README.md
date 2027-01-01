@@ -847,6 +847,22 @@ await using var connection = await RuvioConnection.ConnectAsync(new RuvioClientO
 
 `TrustedCertificates` trusts only your private CA (revocation is not checked then); leave it null for a certificate from a public CA. `ClientCertificates` answers a server that demands mutual TLS. `ServerName` is the name the certificate carries, when you connect by IP address. `InsecureSkipVerify` accepts any certificate and removes the protection against someone in the middle; use it for a throwaway test only. The handshake is part of the connect: a refused certificate throws `AuthenticationException`. With TLS on, `DedicatedReaderThread` has no effect. Measured: the live TLS tests (`TlsLiveTests`); the latency TLS adds: not measured.
 
+## Over HTTP (WebSocket)
+
+Set `WebSocketUrl` to reach a server through its [HTTP gateway](https://github.com/salihcantekin/ruvio/blob/main/docs/HTTP_GATEWAY.md), where only HTTP gets through. The typed commands, transactions, blocking commands, Pub/Sub, `SELECT` and reconnect work as over TCP.
+
+```csharp
+await using var connection = await RuvioConnection.ConnectAsync(new RuvioClientOptions
+{
+    WebSocketUrl = new Uri("wss://cache.example.com"),
+    Password = secret,
+});
+```
+
+The URL replaces `Host` and `Port`; the default port is 80 for `ws://` and 443 for `wss://`, and an empty path means `/ws`. A password is required, in `Password` or in the URL (`wss://user:password@host`, percent-encoded), and may hold only visible ASCII characters. `Tls` applies to `wss://` (without it the system trust store and the host name are checked). The system proxy settings apply, except when `Tls.ServerName` is set. A refused password throws `RuvioException`, another refused upgrade `IOException`.
+
+Limits: one server. `Seeds`, `SentinelMaster` and `ReadPolicy` are refused, cluster discovery and `FollowPrimary` are off, `MOVED` comes back as an error, and `DedicatedReaderThread` has no effect. It is slower than TCP (how much: not measured).
+
 ## Changes
 
 See [CHANGELOG.md](https://github.com/salihcantekin/ruvio/blob/main/clients/csharp/CHANGELOG.md).
