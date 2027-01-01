@@ -10,6 +10,7 @@ import { RuvioError, ConnectionError } from './errors.js';
 import type { Tf } from './transforms.js';
 import { blockingWait, FRAME_COUNT, WAIT_FOREVER } from './blocking.js';
 import { ProbeScope, findPrimary, addrText } from './follow.js';
+import { WebSocketStream, webSocketTarget, type WebSocketTarget } from './websocket.js';
 
 /** `commandTimeoutMs` when it is not set. */
 export const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
@@ -37,6 +38,14 @@ export interface ConnectionOptions {
   host?: string;
   /** Server port (default `6379`). */
   port?: number;
+  /**
+   * `ws://` or `wss://` address of the HTTP gateway's WebSocket (an empty path means `/ws`), used instead of
+   * host/port. The password (here or as `password`) is sent with the upgrade request, so no `AUTH` follows.
+   * One server only: cannot be combined with `path`, `seeds`, `sentinelMaster` or `followPrimary: true`.
+   * `wss://` uses the `tls` options. A bad address or a missing password throws a `TypeError` when the
+   * client is created. Default: not set.
+   */
+  webSocketUrl?: string;
   /** Unix socket path, used instead of host/port. Not combined with `tls` or `seeds`. */
   path?: string;
   /**
@@ -275,6 +284,7 @@ export class Connection extends EventEmitter {
   // Receives the kept frames of commands that failed because the node could not be opened.
   private onUnreachable: UnreachableHandler | null = null;
   private socket: net.Socket | null = null;
+  private readonly webSocket: WebSocketTarget | null = null;
   private readonly parser = new Parser();
   private readonly readBuf: Buffer;
   // Pending-reply ring: callback (resolve fn or BatchSink), context (reject fn or slot index), transform, flags.
@@ -322,6 +332,10 @@ export class Connection extends EventEmitter {
 
   constructor(opts: ConnectionOptions) {
     super();
+    if (opts.webSocketUrl !== undefined) {
+      this.webSocket = webSocketTarget(opts);
+      opts = { ...opts, host: this.webSocket.host, port: this.webSocket.port };
+    }
     let listed: SeedAddr[] | null = null;
     if (opts.seeds !== undefined && opts.seeds.length > 0) {
       if (opts.path !== undefined) throw new TypeError('ruvio: seeds cannot be combined with path');
@@ -616,6 +630,8 @@ export class Connection extends EventEmitter {
 
   private newSocket(host: string, port: number): net.Socket {
     const o = this.opts;
+    // It has the members of a socket that a connection uses.
+    if (this.webSocket !== null) return new WebSocketStream(this.webSocket, o, (d, n) => this.onData(d, n)) as unknown as net.Socket;
     const onread = {
       buffer: this.readBuf,
       callback: (n: number, buf: Buffer): boolean => {
@@ -661,7 +677,8 @@ export class Connection extends EventEmitter {
     if ((o.connectTimeoutMs ?? 5000) > 0) {
       timer = setTimeout(() => socket.destroy(new ConnectionError('ruvio: connect timeout')), o.connectTimeoutMs ?? 5000);
     }
-    socket.once(o.tls ? 'secureConnect' : 'connect', () => {
+    // A WebSocket says `connect` once the upgrade is accepted, over TLS or not.
+    socket.once(o.tls && this.webSocket === null ? 'secureConnect' : 'connect', () => {
       if (timer !== null) clearTimeout(timer);
       if (this.socket !== socket) return;
       this.connected = true;
@@ -804,12 +821,14 @@ export class Connection extends EventEmitter {
       e.endFrame();
       this.enqueue(noop, fail, null, 0);
     };
+    // A WebSocket is logged in by its upgrade request.
+    const password = this.webSocket === null ? o.password : undefined;
     if (o.protocol === 3) {
       const a: Arg[] = [3];
-      if (o.password !== undefined) a.push('AUTH', o.username ?? 'default', o.password);
+      if (password !== undefined) a.push('AUTH', o.username ?? 'default', password);
       send(C_HELLO, a);
-    } else if (o.password !== undefined) {
-      send(C_AUTH, o.username !== undefined ? [o.username, o.password] : [o.password]);
+    } else if (password !== undefined) {
+      send(C_AUTH, o.username !== undefined ? [o.username, password] : [password]);
     }
     if (this.db !== 0) send(C_SELECT, [this.db]);
     if (o.name !== undefined) send(C_SETNAME, [o.name]);

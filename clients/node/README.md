@@ -251,6 +251,28 @@ const viaCoordinator = createClient({ seeds: ['10.0.0.9:26379'], sentinelMaster:
 - The `connect` event carries the address of the new socket, and `disconnect` the address that was lost as its second argument.
 - While the connection is healthy nothing is sent: the added work is looking at the text of an error reply, and a following client keeps the position of each pending command's frame so a refused one can be sent again.
 
+## Over HTTP (WebSocket)
+
+Where only HTTP gets through (a hosting platform or a proxy), point the client at the
+[HTTP gateway](https://github.com/salihcantekin/ruvio/blob/main/docs/HTTP_GATEWAY.md)'s WebSocket with a `ws://` or
+`wss://` address. The API stays the same, including blocking commands, `MULTI`/`WATCH`, `SELECT` and Pub/Sub.
+
+```ts
+import { createClient } from 'ruvio-client';
+
+const client = createClient({ webSocketUrl: 'wss://gateway.example.com', password: process.env.RUVIO_PASSWORD });
+await client.set('greeting', 'hello');
+await client.quit();
+```
+
+- The address can also be the whole argument: `createClient('wss://user:password@host')`, with the credentials percent-encoded.
+  An empty path means `/ws`, and the default port is 80 (`ws`) or 443 (`wss`). `wss://` takes the `tls` option (CA, client certificate, ...).
+- A password is required. It goes with the upgrade request, so it and the username must be visible ASCII without spaces.
+  With `ws://` it is sent unencrypted.
+- One server only: no cluster routing, replica reads, seeds or failover following. A `ClusterClient` given such an address
+  talks to that one server, and `MOVED` is returned as an error.
+- Slower than TCP: every write is framed and masked, and the bytes pass through the gateway. HTTP proxy settings are not used.
+
 ## Tests and benchmark
 
 ```sh
@@ -260,6 +282,9 @@ RUVIO_TEST_ADDR=127.0.0.1:17343 RUVIO_CLUSTER_ADDR=127.0.0.1:17340 npm test   # 
 RUVIO_TEST_ADDR=127.0.0.1:17106 npm run bench                # codec ns/B per op, live GET/SET ops/s, ioredis comparison
 RUVIO_CLUSTER_ADDR=127.0.0.1:17340 RUVIO_TEST_ADDR=127.0.0.1:17343 npm run bench   # + cluster GET/SET next to standalone
 ```
+
+The live WebSocket tests need `RUVIO_WS_URL`, `RUVIO_WS_PASSWORD` and, for TLS, `RUVIO_WSS_URL` and `RUVIO_TLS_CA`;
+`scripts/run_with_servers.sh` sets all of them.
 
 Live tests use their own logical databases and `FLUSHDB`; one test runs `FLUSHALL` (use a scratch server).
 `ioredis` is a dev dependency used only by the benchmark.

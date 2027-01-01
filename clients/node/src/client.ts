@@ -256,6 +256,8 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const newToken = () => randomBytes(16).toString('hex');
 
 function parseUrl(url: string): ClientOptions {
+  // The connection parses it, credentials included.
+  if (/^wss?:/i.test(url)) return { webSocketUrl: url };
   const u = new URL(url);
   const o: ClientOptions = { host: u.hostname || '127.0.0.1', port: u.port ? Number(u.port) : 6379 };
   if (u.protocol === 'rediss:' || u.protocol === 'ruvios:') o.tls = true;
@@ -666,7 +668,8 @@ export class RuvioClient extends Helpers {
    * Creates a client. Nothing connects until the first command or {@link connect}.
    *
    * @param options {@link ClientOptions}, or a URL string such as `redis://user:pass@host:6379/2`
-   * (`rediss://` or `ruvios://` turn TLS on; the path is the database number).
+   * (`rediss://` or `ruvios://` turn TLS on; the path is the database number), or a `ws://` / `wss://`
+   * address (see `webSocketUrl`; there the path is the gateway's, not a database).
    */
   constructor(options: ClientOptions | string = {}) {
     super();
@@ -864,7 +867,7 @@ export class RuvioClient extends Helpers {
  * Creates a {@link RuvioClient}. Shorthand for `new RuvioClient(options)`.
  *
  * @param options {@link ClientOptions}, or a URL string `redis://[user:pass@]host[:port][/db]`
- * (`rediss://` or `ruvios://` enable TLS).
+ * (`rediss://` or `ruvios://` enable TLS) or `ws[s]://[user:pass@]host[:port][/path]`.
  *
  * @example
  * ```ts
