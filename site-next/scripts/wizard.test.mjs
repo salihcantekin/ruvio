@@ -102,6 +102,24 @@ test("docker run is offered for one server only", () => {
   assert.match(files[0].content, /-e RUVIO_REQUIREPASS=p1/);
 });
 
+test("HTTP access is for one server, needs a password and stays off the UI's port", () => {
+  const { plan, notes } = build({ http: true, password: false, ui: true });
+  assert.equal(plan.nodes[0].env.RUVIO_HTTP_ADDR, "0.0.0.0:8081");
+  assert.equal(plan.answers.password, true);
+  assert.match(notes.join(" "), /HTTP/);
+  const compose = wizard.render(plan, secrets)[0].files.find((f) => f.name === "compose.yml").content;
+  assert.match(compose, /"127\.0\.0\.1:8081:8081"/);
+  assert.match(wizard.verifySteps(plan, secrets).at(-1).code, /127\.0\.0\.1:8081\/ -H "Authorization: Bearer p1"/);
+
+  const run = build({ http: true, format: "docker-run" }).plan;
+  assert.match(wizard.render(run, secrets)[0].files[0].content, /-p 127\.0\.0\.1:8080:8080/);
+
+  for (const topology of ["replicas", "failover", "cluster"]) {
+    for (const node of build({ topology, http: true }).plan.nodes) assert.equal(node.env.RUVIO_HTTP_ADDR, undefined);
+  }
+  assert.equal(build({}).plan.nodes[0].env.RUVIO_HTTP_ADDR, undefined);
+});
+
 test("random secrets use the whole length and differ", () => {
   const a = wizard.randomSecret();
   assert.equal(a.length, 24);

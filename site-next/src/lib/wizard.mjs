@@ -27,7 +27,7 @@ export const FORMATS = ["compose", "bash", "powershell", "docker-run"];
  *   durability: "memory"|"snapshot"|"everysec"|"always",
  *   usage: "store"|"cache", maxmemoryMb: number,
  *   placement: "one"|"many", access: "local"|"network", host: string, hosts: string[],
- *   password: boolean, safeWrites: boolean, ui: boolean,
+ *   password: boolean, safeWrites: boolean, ui: boolean, http: boolean,
  *   format: "compose"|"bash"|"powershell"|"docker-run",
  * }} Answers */
 
@@ -49,6 +49,7 @@ export function defaultAnswers() {
     password: true,
     safeWrites: false,
     ui: false,
+    http: false,
     format: "compose",
   };
 }
@@ -100,9 +101,18 @@ export function normalize(input) {
     notes.push("A server other machines can reach needs a password, so one is generated.");
   }
   if (a.topology === "single") a.safeWrites = false;
+  // A gateway talks to one server and does not follow a failover or MOVED.
+  else a.http = false;
+  if (a.http && !a.password) {
+    a.password = true;
+    notes.push("HTTP requests log in with the password, so one is generated.");
+  }
 
   return { answers: a, notes };
 }
+
+/** The port HTTP is served on; the Operator UI keeps 8080. */
+export const httpPort = (a) => (a.ui ? 8081 : 8080);
 
 /** Names of the data nodes, in order: one per member of every group. */
 function memberNames(a) {
@@ -227,6 +237,8 @@ function nodeEnv(a, node, nodes, coordinators) {
   if (a.usage === "cache" || a.maxmemoryMb > 0) env.RUVIO_MAXMEMORY = String(a.maxmemoryMb * 1024 * 1024);
   if (a.usage === "cache") env.RUVIO_MAXMEMORY_POLICY = "allkeys-lru";
 
+  if (a.http) env.RUVIO_HTTP_ADDR = `0.0.0.0:${httpPort(a)}`;
+
   if (a.topology !== "single") {
     env.RUVIO_REPLICATION_ROLE = node.primary ? "primary" : "replica";
     env.RUVIO_REPLICATION_LISTEN = `0.0.0.0:${node.replicationPort}`;
@@ -316,6 +328,7 @@ function composeFile(p, machine) {
     lines.push("    environment:");
     for (const [k, v] of Object.entries(n.env)) lines.push(`      ${k}: ${yamlQuote(v)}`);
     const ports = [portRange(n.port, a.shards, bind)];
+    if (a.http) ports.push(portRange(httpPort(a), 1, bind));
     if (p.many && a.topology !== "single") ports.push(portRange(n.replicationPort, a.shards, ""));
     lines.push(`    ports: [${ports.map(yamlQuote).join(", ")}]`);
     const volumes = durable ? [`${n.name}:/data`] : [];
@@ -381,6 +394,7 @@ function dockerRun(p, secrets, shell) {
   const cont = shell === "powershell" ? " `" : " \\";
   const parts = [`docker run -d --name ruvio --restart unless-stopped`];
   parts.push(`-p ${bind}${a.shards > 1 ? `6379-${6378 + a.shards}:6379-${6378 + a.shards}` : "6379:6379"}`);
+  if (a.http) parts.push(`-p ${bind}${httpPort(a)}:${httpPort(a)}`);
   for (const [k, v] of Object.entries(n.env)) {
     const value = v === "${RUVIO_PASSWORD}" ? secrets.password : v;
     parts.push(`-e ${k}=${value}`);
@@ -392,6 +406,22 @@ function dockerRun(p, secrets, shell) {
 
 /** What to run after `up` to see the deployment answer. Nothing needs installing: redis-cli runs in a container. */
 export function verifySteps(p, secrets) {
+  const steps = respSteps(p, secrets);
+  const a = p.answers;
+
+  if (a.http) {
+    const url = `http://127.0.0.1:${httpPort(a)}`;
+    // PowerShell mangles the quotes of a JSON argument, so it gets the check without one.
+    steps.push(
+      a.format === "powershell"
+        ? { text: "Check that HTTP reaches the server:", code: `curl ${url}/health` }
+        : { text: "Send a command over HTTP:", code: `curl ${url}/ -H "Authorization: Bearer ${secrets.password}" -d '["PING"]'` },
+    );
+  }
+  return steps;
+}
+
+function respSteps(p, secrets) {
   const a = p.answers;
   const first = p.nodes[0];
   const auth = a.password ? ` --no-auth-warning -a ${secrets.password}` : "";
@@ -493,6 +523,7 @@ export const NODE_ENV_NAMES = [
   "RUVIO_MAXMEMORY_POLICY", "RUVIO_REPLICATION_ROLE", "RUVIO_REPLICATION_LISTEN",
   "RUVIO_REPLICATION_PRIMARY", "RUVIO_REPLICATION_PASSWORD", "RUVIO_MIN_REPLICAS_TO_WRITE",
   "RUVIO_MIN_REPLICAS_MAX_LAG", "RUVIO_CLUSTER_TOPOLOGY", "RUVIO_CLUSTER_GROUP",
+  "RUVIO_HTTP_ADDR",
 ];
 
 /**

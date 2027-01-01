@@ -168,6 +168,7 @@ const questions: Question[] = [
           <label class="check"><input type="checkbox" name="password" /><span><b>Password</b> Clients must log in. Required for anything other machines can reach.</span></label>
           <label class="check" data-show="replicas failover cluster"><input type="checkbox" name="safeWrites" /><span><b>Refuse writes when no replica keeps up</b> A primary cut off from every replica stops taking writes after 10 s, so a failover cannot drop a long run of acknowledged writes.</span></label>
           <label class="check"><input type="checkbox" name="ui" /><span><b>Operator UI</b> A browser console on http://127.0.0.1:8080 for keys, commands and the cluster.</span></label>
+          <label class="check" data-show="single"><input type="checkbox" name="http" /><span><b>HTTP access</b> Commands as JSON over HTTP, for apps that cannot open a normal connection. See <a href="/docs/http-gateway/">HTTP gateway</a>.</span></label>
         </fieldset>
       </form>
 

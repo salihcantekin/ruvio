@@ -39,6 +39,7 @@ function start(root: HTMLElement) {
       password: field("password").checked,
       safeWrites: field("safeWrites").checked,
       ui: field("ui").checked,
+      http: field("http").checked,
       format: radio("format") as Answers["format"],
     };
   }
@@ -52,6 +53,7 @@ function start(root: HTMLElement) {
     field("password").checked = a.password;
     field("safeWrites").checked = a.safeWrites;
     field("ui").checked = a.ui;
+    field("http").checked = a.http;
   }
 
   function fromHash(): Partial<Answers> {
@@ -59,7 +61,7 @@ function start(root: HTMLElement) {
     const out: Record<string, unknown> = {};
     for (const [key, value] of params) {
       if (key === "hosts") out.hosts = value.split(",").filter(Boolean);
-      else if (["password", "safeWrites", "ui"].includes(key)) out[key] = value === "1";
+      else if (["password", "safeWrites", "ui", "http"].includes(key)) out[key] = value === "1";
       else if (["shards", "groups", "replicas", "coordinators", "maxmemoryMb"].includes(key)) out[key] = Number(value);
       else out[key] = value;
     }
@@ -157,6 +159,10 @@ function start(root: HTMLElement) {
         : "No password: the ports are published on 127.0.0.1 only. Turn on Password before anything else can reach it.",
     );
     if (a.ui) items.push("The Operator UI opens on http://127.0.0.1:8080.");
+    if (a.http) {
+      const reach = a.access === "local" ? "on this machine" : "on every interface, without TLS: let only a proxy that ends TLS reach it";
+      items.push(`Commands over HTTP on port ${wizard.httpPort(a)}, ${reach}. The password is the bearer token.`);
+    }
     if (p.many) {
       const span = (port: number) => (a.shards > 1 ? `${port}-${port + a.shards - 1}` : `${port}`);
       items.push(

@@ -33,6 +33,7 @@ function* presets() {
             yield base;
             if (topology === "cluster") yield { ...base, groups: 3, replicas: 1, coordinators: 5 };
             if (topology === "single") yield { ...base, access: "network", host: "10.0.0.5", durability: "memory" };
+            if (topology === "single") yield { ...base, http: true };
           }
         }
       }

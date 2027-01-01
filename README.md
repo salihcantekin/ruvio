@@ -58,6 +58,7 @@ The shard that owns a key parses, records, applies, and replies. The hot path do
 | **Owner-per-shard engine** | One owner per shard, no lock on apply. A feature allocates only when a key uses it: twenty thousand leases added about 3.6 MB, twenty thousand versioned 64-byte strings about 7.2 MB, body included. |
 | **Durability you name** | `memory`, `snapshot`, `everysec` or `always`, chosen at startup. A write is checked, appended, then applied. If the log cannot take the record, the key stays as it was and later writes return `MISCONF`. |
 | **Wire compatible** | RESP2, and RESP3 after `HELLO 3`; `redis-cli` and existing RESP clients connect. The command list that CI checks is [docs/compatibility-matrix.json](docs/compatibility-matrix.json). |
+| **HTTP when you need it** | `ruvio gateway` takes commands as JSON over HTTP, in the shape of the Upstash REST API, for hosts that let only HTTP in. A separate process, off by default: the server itself runs the same code. |
 | **Six first-party clients** | Rust, C#, Go, Java, Python and Node.js, each with a typed method for every one of the 300 listed commands and cluster routing from one seed address. |
 | **Operator UI** | A browser view of one running server: data, command forms, Pub/Sub and ACL users. |
 
@@ -75,6 +76,25 @@ redis-cli -h 127.0.0.1 -p 6379 -a change-me PING
 ```
 
 `linux` and `latest` are the same Linux image, as is each version tag, built for linux/amd64 and linux/arm64 (Apple Silicon and other arm64 hosts run it natively). The image default durability is `memory`. A persistent deploy sets `RUVIO_DURABILITY` and keeps the volume.
+
+<details>
+<summary><b>Over HTTP</b> (Azure App Service, serverless functions)</summary>
+
+<br>
+
+One setting starts an HTTP gateway next to the server. The password is the bearer token:
+
+```bash
+docker run --rm -p 127.0.0.1:8080:8080 \
+  -e RUVIO_REQUIREPASS=change-me -e RUVIO_HTTP_ADDR=0.0.0.0:8080 \
+  salihcantekin/ruvio:linux
+
+curl http://127.0.0.1:8080/ -H "Authorization: Bearer change-me" -d '["SET","greeting","hello"]'
+```
+
+It is slower than a normal connection, has no TLS of its own, and has no blocking commands or subscriptions. Setup on App Service, requests and [what is missing](docs/HTTP_GATEWAY.md#what-is-missing) are in [HTTP gateway](docs/HTTP_GATEWAY.md).
+
+</details>
 
 <details>
 <summary><b>Arch Linux (AUR)</b></summary>

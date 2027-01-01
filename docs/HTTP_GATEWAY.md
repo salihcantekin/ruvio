@@ -113,6 +113,29 @@ gateway's address as `url` and the password as `token`. Of 30 calls tried with v
 return the value without the outer list, and `subscribe` (server-sent events) is not there.
 Commands in the URL (`GET /get/key`) are not supported.
 
+## What is missing
+
+Compared with a RESP connection:
+
+- **No blocking commands and no subscriptions**, in either direction: there are no server-sent events and no
+  WebSocket. Poll, or use RESP.
+- **No `WATCH` and no open transaction.** `/multi-exec` runs a fixed list. For a write that depends on a read use a
+  conditional command (`SET ... IFEQ`, `SETV`) or a script.
+- **Binary data goes out but not in.** A JSON string is text, so a value or key that is not UTF-8 cannot be sent;
+  encode it yourself (base64, for example).
+- **Values are bounded by the request body**, 1 MiB by default (`RUVIO_GATEWAY_MAX_BODY_BYTES`).
+- **One server behind it.** It does not follow `MOVED` or a failover.
+- **Logical database 0 only.**
+- **No TLS and no request log of its own.** It reports nothing about itself beyond `/health` and its error log;
+  the server's `INFO` counts its commands like any other client's.
+- **No limit on wrong passwords per address.** Logins with unknown tokens are throttled together (16 at a time),
+  so use a long random password and let the proxy in front limit callers.
+- **The first-party clients speak RESP only.** Over HTTP use `@upstash/redis` or any HTTP library.
+- **Two Upstash differences**: `JSON` replies for a `$` path are not wrapped in a list, and commands in the URL are
+  not read.
+
+Not tried yet: a real Azure App Service, and Windows and macOS.
+
 ## Limits
 
 Environment variables of the gateway; a server with `http_address` hands them to the one it
