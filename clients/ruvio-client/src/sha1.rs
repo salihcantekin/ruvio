@@ -1,9 +1,21 @@
-//! SHA-1 of a script body, hex encoded: the digest `EVALSHA` and `SCRIPT LOAD` use.
+//! SHA-1: the digest `EVALSHA` and `SCRIPT LOAD` use, and the WebSocket handshake check.
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
 /// The lowercase hex SHA-1 of `data`.
 pub(crate) fn hex_digest(data: &[u8]) -> String {
+    let mut text = String::with_capacity(40);
+
+    for byte in digest(data) {
+        text.push(char::from(HEX[usize::from(byte >> 4)]));
+        text.push(char::from(HEX[usize::from(byte & 15)]));
+    }
+
+    text
+}
+
+/// The SHA-1 of `data`.
+pub(crate) fn digest(data: &[u8]) -> [u8; 20] {
     let mut state: [u32; 5] = [
         0x6745_2301,
         0xEFCD_AB89,
@@ -29,14 +41,13 @@ pub(crate) fn hex_digest(data: &[u8]) -> String {
         compress(&mut state, block);
     }
 
-    let mut text = String::with_capacity(40);
+    let mut digest = [0; 20];
 
-    for byte in state.iter().flat_map(|word| word.to_be_bytes()) {
-        text.push(char::from(HEX[usize::from(byte >> 4)]));
-        text.push(char::from(HEX[usize::from(byte & 15)]));
+    for (bytes, word) in digest.chunks_exact_mut(4).zip(state) {
+        bytes.copy_from_slice(&word.to_be_bytes());
     }
 
-    text
+    digest
 }
 
 fn compress(state: &mut [u32; 5], block: &[u8]) {

@@ -186,6 +186,30 @@ let mut secured = Client::connect_with(ClientOptions {
 
 A password is sent as `AUTH` only when `ClientOptions::password` is set. A server error reply leaves the connection usable. A broken read or write does not.
 
+## Over HTTP (WebSocket)
+
+Where only HTTP gets through (an HTTP-only platform or proxy), set `ClientOptions::websocket_url` to the
+server's [HTTP gateway](../../docs/HTTP_GATEWAY.md). `host` and `port` are then not used.
+
+```rust
+use ruvio_client::{Client, ClientOptions};
+
+let mut client = Client::connect_with(ClientOptions {
+    websocket_url: Some("ws://gateway.internal:8080/ws".into()),
+    password: Some("secret".into()), // required
+    ..ClientOptions::default()
+})?;
+client.set("greeting", "hello")?;
+```
+
+- The URL is `ws://host[:port][/path]` or `wss://...`; the port defaults to 80 or 443 and an empty path to
+  `/ws`. Credentials go in `username` and `password`, not in the URL, and must be visible ASCII.
+- `wss` needs the `tls` feature and uses `ClientOptions::tls` (CA, server name, client certificate); without
+  it the certificate is checked against the built-in public roots and the host name.
+- One server only: no cluster routing, replica reads, seeds, coordinator or failover following, and `MOVED`
+  is returned as an error.
+- It is slower than a direct TCP connection.
+
 ## Commands
 
 `idempotency_begin(key, fingerprint, owner, ttl_ms)` sends native
@@ -378,6 +402,8 @@ and vary run to run, so compare them only within one run.
 fails when a command has no typed method. `RUVIO_TEST_ADDR=127.0.0.1:16390 cargo test` also runs
 `tests/live.rs` (databases 0 to 7) and `tests/live_ext.rs` (databases 0 and 8 to 15) against a server
 on that address; they flush those databases. Without the variable the live tests return early.
+`tests/websocket_live.rs` needs the gateway it starts (`RUVIO_WS_URL`, `RUVIO_WS_PASSWORD`, and for `wss` with
+`--features tls` also `RUVIO_WSS_URL` and `RUVIO_TLS_CA`).
 `tests/failover_live.rs` needs the pair `scripts/run_with_servers.sh` starts (`RUVIO_FAILOVER_ADDRS`, `RUVIO_FAILOVER_REPLICATION`); `tests/follow_failover.rs` uses scripted nodes and needs nothing.
 
 ## Not done / not verified
