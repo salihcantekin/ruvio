@@ -515,10 +515,14 @@ impl CheckpointManager {
     ) -> Result<(), PersistenceError> {
         #[cfg(test)]
         delay_commit(&self.config.data_dir);
+        // Held until the round is published: once a test has made commits fail, none that began
+        // before it publishes any more.
         #[cfg(test)]
-        if let Some((_, left)) = FAILING_COMMITS
+        let mut failing = FAILING_COMMITS
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
+            .unwrap_or_else(|error| error.into_inner());
+        #[cfg(test)]
+        if let Some((_, left)) = failing
             .iter_mut()
             .find(|(dir, left)| *dir == self.config.data_dir && *left > 0)
         {

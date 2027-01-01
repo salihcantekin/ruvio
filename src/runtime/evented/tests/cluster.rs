@@ -2409,8 +2409,8 @@ fn checkpoint_failed_round_commit_does_not_compact_the_log_past_a_later_carried_
     // Commits fail from before the log resumes: the right shard still owes the snapshot
     // requests the wait's BGSAVEs raised (its carried copies answer none), and starts a
     // round for them on its own within a second of resuming, which must not publish. The
-    // published round is read once commits fail: a round one shard joined and the other has
-    // not yet looks idle on both, and can publish until then.
+    // published round is read once commits fail: until then a round the right shard opened
+    // for its owed requests after the wait can still publish.
     let mut published = 0;
     let failing = fail_commits(directory.path(), || {
         published = published_generation(&persistence);
