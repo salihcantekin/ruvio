@@ -90,6 +90,8 @@ await using var connection = await RuvioConnection.ConnectAsync(new RuvioClientO
 | Python | `Ruvio.from_url("wss://...")` or `websocket_url=`, sync and asyncio |
 | Node | `createClient({ webSocketUrl })` or `createClient('wss://...')` |
 
+The [Operator UI](UI_CONNECTIONS.md#through-the-http-gateway) takes the address as its host.
+
 Each WebSocket is one connection to the server, so pipelines, transactions with `WATCH`, blocking
 commands, `SELECT` and Pub/Sub work as they do over TCP, and binary values are not changed. What
 differs:

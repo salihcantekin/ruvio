@@ -1,8 +1,12 @@
 import { api } from "./api.js";
 import { scalar } from "./value.js";
 
+// An HTTP gateway's address (`wss://ruvio.example.com`) stands in for the host, and has its own port.
+export const isGateway = (host) => String(host ?? "").includes("://");
+
 export function nodeId(node) {
-  return node ? `${node.host}:${node.port}` : "all";
+  if (!node) return "all";
+  return isGateway(node.host) ? node.host : `${node.host}:${node.port}`;
 }
 
 // The server takes every argument as text, while number inputs hand back numbers.

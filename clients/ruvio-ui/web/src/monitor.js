@@ -1,10 +1,10 @@
 // Live cluster readings: which nodes to ask, and what their INFO replies add up to.
 // Pure functions, so the Node checks can cover them without a browser.
-import { metric } from "./operator.js";
+import { isGateway, metric, nodeId } from "./operator.js";
 
 export const SLOT_COUNT = 16384;
 
-export const nodeKey = (node) => `${node.host}:${node.port}`;
+export const nodeKey = nodeId;
 
 // Every primary and replica of the topology once, primary first, with the shard it serves.
 export function probeTargets(shards) {
@@ -108,7 +108,7 @@ export function groupsOf(shards, readings) {
     const key = name ? `group:${name}` : runId ? `run:${runId}` : `node:${nodeKey(shard)}`;
     let group = groups.find((item) => item.key === key);
     if (!group) {
-      group = { key, name, label: name ?? `${shard.host}:${shard.port}`, shards: [] };
+      group = { key, name, label: name ?? nodeId(shard), shards: [] };
       groups.push(group);
     }
     group.shards.push(shard);
@@ -153,7 +153,8 @@ export function notices(shards, readings) {
   const versions = [...new Set(readings.filter((reading) => reading.reachable && reading.topologyVersion !== null).map((reading) => reading.topologyVersion))];
   if (versions.length > 1) list.push({ level: "warn", text: `Nodes serve different cluster map versions (${versions.sort((a, b) => a - b).join(", ")}). A map is still spreading, or a node did not take it.` });
   const covered = slotsCovered(shards);
-  if (shards.length && covered !== SLOT_COUNT) list.push({ level: "warn", text: `The shards cover ${covered.toLocaleString()} of ${SLOT_COUNT.toLocaleString()} slots.` });
+  // A gateway shows one shard of a larger cluster; the topology notice says so.
+  if (shards.length && covered !== SLOT_COUNT && !isGateway(shards[0].host)) list.push({ level: "warn", text: `The shards cover ${covered.toLocaleString()} of ${SLOT_COUNT.toLocaleString()} slots.` });
   return list.sort((a, b) => (a.level === b.level ? 0 : a.level === "danger" ? -1 : 1));
 }
 

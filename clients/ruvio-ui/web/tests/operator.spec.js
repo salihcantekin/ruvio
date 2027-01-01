@@ -66,10 +66,10 @@ async function setup(page, options = {}) {
   return { requests, errors };
 }
 
-async function signIn(page) {
+async function signIn(page, responding = "2 / 2") {
   await page.getByRole("button", { name: "Open operator panel" }).click();
   await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible();
-  await expect(page.locator(".metric-card").first()).toContainText("2 / 2");
+  await expect(page.locator(".metric-card").first()).toContainText(responding);
 }
 
 async function nav(page, name) {
@@ -128,6 +128,27 @@ test("navigation and session activity can collapse and the activity footer stays
   await expect(page.getByRole("button", { name: "Collapse session activity" })).toHaveAttribute("aria-expanded", "true");
   await page.getByRole("button", { name: "Collapse session activity" }).click();
   await expect(page.getByRole("button", { name: "Expand session activity" })).toHaveAttribute("aria-expanded", "false");
+  expect(errors).toEqual([]);
+});
+
+test("an HTTP gateway address replaces the host and port", async ({ page }) => {
+  const url = "wss://ruvio.example.com";
+  const { requests, errors } = await setup(page, { shards: [{ id: 0, host: url, port: 0, ranges: [[0, 16383]], slots: 16384, replicas: [] }] });
+  await page.getByLabel("Host", { exact: true }).fill(` ${url} `);
+  await expect(page.getByLabel("Port", { exact: true })).toHaveCount(0);
+  await page.getByLabel("Password", { exact: false }).fill("secret");
+  await noOverflow(page);
+  await signIn(page, "1 / 1");
+  expect(requests.find((item) => item.path === "/api/connect").body).toEqual({ host: url, port: 0, username: "", password: "secret" });
+  await expect(page.locator(".who")).toContainText(url);
+  await expect(page.locator(".who")).not.toContainText(`${url}:`);
+  expect(requests.find((item) => item.path === "/api/probe").body.nodes).toEqual([{ host: url, port: 0 }]);
+  await noOverflow(page);
+  await page.reload();
+  await expect(page.locator(".who")).toContainText(url);
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await page.getByLabel("Host", { exact: true }).fill("127.0.0.1");
+  await expect(page.getByLabel("Port", { exact: true })).not.toHaveValue("0");
   expect(errors).toEqual([]);
 });
 

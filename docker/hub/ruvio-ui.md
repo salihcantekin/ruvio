@@ -15,7 +15,7 @@ docker run --rm -p 8080:8080 \
   salihcantekin/ruvio-ui:linux
 ```
 
-Open http://127.0.0.1:8080. `RUVIO_UI_TARGET_HOST` and `RUVIO_UI_TARGET_PORT` are the Ruvio server (the same address `redis-cli` uses); port `8080` is only the UI. Sign-in is the server's ACL user; an empty user and password connect as `default`. Set `RUVIO_UI_TARGET_PASSWORD` to prefill the password. With `ruvio coordinator`, `RUVIO_UI_COORDINATORS` (`host:port,host:port`) and `RUVIO_UI_COORDINATOR_SECRET` add the coordinators to the Cluster screen; the UI only reads from them.
+Open http://127.0.0.1:8080. `RUVIO_UI_TARGET_HOST` and `RUVIO_UI_TARGET_PORT` are the Ruvio server (the same address `redis-cli` uses); port `8080` is only the UI. Sign-in is the server's ACL user; an empty user and password connect as `default`. Where only HTTP reaches the server, `RUVIO_UI_TARGET_HOST` takes the `wss://` address of its HTTP gateway. Set `RUVIO_UI_TARGET_PASSWORD` to prefill the password. With `ruvio coordinator`, `RUVIO_UI_COORDINATORS` (`host:port,host:port`) and `RUVIO_UI_COORDINATOR_SECRET` add the coordinators to the Cluster screen; the UI only reads from them.
 
 ## Tags
 

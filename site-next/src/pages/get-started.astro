@@ -358,7 +358,10 @@ WEBSITES_PORT=8080`} />
           transactions and subscriptions work as over a normal connection:
         </p>
         <CodeTabs id="ws-clients" label="Connect a client over HTTP" tabs={clients.map((k) => ({ key: k.slug, label: k.language, lang: k.lang, code: webSocketExamples[k.slug] }))} />
-        <p>This is newer than the last client releases: it comes with the next ones.</p>
+        <p>
+          The <a href="/docs/ui-connections/#through-the-http-gateway">operator UI</a> takes the same address in its Host
+          field. All of this is newer than the last releases: it comes with the next ones.
+        </p>
         <p>
           Everything else can send JSON. A command is an array, and the password is the token. An ACL user
           sends <code>user:password</code>.
