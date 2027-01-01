@@ -95,7 +95,8 @@ func TestFollowAllocsMatchSingleSeed(t *testing.T) {
 			t.Fatalf("%s: single-seed client reports no allocations; the measurement is broken", o.name)
 		}
 		// Following must cost nothing extra; a lower count is the measurement, not the client.
-		if f > s {
+		// Under -race the counts are not comparable: sync.Pool drops a share of Puts at random.
+		if f > s && !raceEnabled {
 			t.Errorf("%s: following allocates %.3f per run, single seed %.3f", o.name, f, s)
 		}
 	}

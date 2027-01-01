@@ -2206,8 +2206,9 @@ fn a_stalled_member_does_not_hold_up_the_primary_lease() {
         writes += 1;
         std::thread::sleep(Duration::from_millis(20));
     }
+    // A share of the writes, not a count: how many fit in five seconds depends on the host.
     assert!(
-        accepted > 100,
+        accepted > writes / 2,
         "only {accepted} of {writes} writes taken in five seconds"
     );
     assert!(

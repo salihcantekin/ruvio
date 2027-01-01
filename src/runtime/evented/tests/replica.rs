@@ -1649,20 +1649,26 @@ fn shard_answers_while_durable_writes_sync(
         let writes_done = Arc::clone(&writes_done);
 
         thread::spawn(move || {
+            // One connection for every write: a connection per write would leave thousands of
+            // closed ones behind, and macOS and Windows have only about 16,000 ports for them.
+            let mut client = StdTcpStream::connect(primary_address).unwrap();
             let mut n = 0u32;
 
+            client
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
             while !writes_done.load(std::sync::atomic::Ordering::Acquire) {
                 let key = format!("plain{n}");
+                let mut reply = [0u8; 5];
 
-                assert_eq!(
-                    request_within(
-                        primary_address,
-                        &resp(&[&[b"SET", key.as_bytes(), b"1"]]),
-                        Duration::from_secs(10),
-                    ),
-                    b"+OK\r\n"
-                );
+                client
+                    .write_all(&resp(&[&[b"SET", key.as_bytes(), b"1"]]))
+                    .unwrap();
+                client.read_exact(&mut reply).unwrap();
+                assert_eq!(&reply, b"+OK\r\n");
                 n += 1;
+                // Paces the writes; nothing is asserted after it.
+                thread::sleep(Duration::from_millis(1));
             }
         })
     };

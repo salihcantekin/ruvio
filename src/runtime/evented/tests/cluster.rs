@@ -2404,13 +2404,16 @@ fn checkpoint_failed_round_commit_does_not_compact_the_log_past_a_later_carried_
     // A BGSAVE the wait sent after the round it saw may still be running: let it finish, or
     // it can publish after `published` is read or take the failing commit meant below.
     wait_for_idle_checkpoints(&[left_addr, right_addr]);
-    let published = published_generation(&persistence);
 
     // The log resumes; the right shard's next file goes into a round that fails again.
     // Commits fail from before the log resumes: the right shard still owes the snapshot
     // requests the wait's BGSAVEs raised (its carried copies answer none), and starts a
-    // round for them on its own within a second of resuming, which must not publish.
+    // round for them on its own within a second of resuming, which must not publish. The
+    // published round is read once commits fail: a round one shard joined and the other has
+    // not yet looks idle on both, and can publish until then.
+    let mut published = 0;
     let failing = fail_commits(directory.path(), || {
+        published = published_generation(&persistence);
         stop_failing_writes(directory.path());
         let deadline = Instant::now() + PATIENCE;
         let mut accepted = false;
