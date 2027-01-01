@@ -308,6 +308,7 @@ Docker RSS is not the bare-metal result; the memory detail is in [the string mem
 | [Commands](https://ruviodb.com/docs/commands/) | The supported surface |
 | [Durability](https://ruviodb.com/docs/recovery/) | Acknowledgement boundaries |
 | [Replication](https://ruviodb.com/docs/recovery/) | WAL tail, reads from replicas, `REPLICAOF` |
+| [HTTP gateway](https://ruviodb.com/docs/http-gateway/) | `ruvio gateway`: commands over HTTP, for hosts that let only HTTP in |
 | [Automatic failover](https://ruviodb.com/docs/coordinator/) | `ruvio coordinator`: Raft-agreed failover, Sentinel-compatible discovery |
 | [Operations](https://ruviodb.com/docs/observability/) | Limits, metrics, shutdown |
 | [Testing and evidence](https://ruviodb.com/docs/testing/) | Test coverage, recorded results, long runs on a multi-node cluster |

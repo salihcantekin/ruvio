@@ -319,6 +319,7 @@ Each variable overrides one file setting, and a command-line flag, where there i
 | `RUVIO_LIST_MAX_COMPACT_VALUE_BYTES` | `list-max-compact-value-bytes` | `--list-max-compact-value-bytes` | `memory.list_max_compact_value_bytes` | |
 | `RUVIO_NOTIFY_KEYSPACE_EVENTS` | `notify-keyspace-events` | | `notify_keyspace_events` | |
 | `RUVIO_METRICS_ADDR` | no | `--metrics-address` | `metrics_address` | |
+| `RUVIO_HTTP_ADDR` | no | `--http-address` | `http_address` | |
 | `RUVIO_SCRIPT_MAX_BYTES` | `script-max-bytes` | | `scripts.max_bytes` | |
 | `RUVIO_SCRIPT_MAX_CACHED` | `script-max-cached` | | `scripts.max_cached` | |
 | `RUVIO_SCRIPT_MAX_CALLS` | `script-max-calls` | | `scripts.max_calls` | |
@@ -556,6 +557,12 @@ do not certify replica catch-up completeness. See [RECOVERY.md](RECOVERY.md).
 `INFO prometheus` returns Prometheus text for the receiving shard. There is no
 HTTP metrics endpoint yet: `metrics_address` / `--metrics-address` is accepted but nothing listens on it
 (the server warns at startup if it is set).
+
+`http_address` / `RUVIO_HTTP_ADDR` / `--http-address` (default: unset) makes the server also
+serve HTTP on that address, for hosts that let only HTTP in. The server starts a second
+process, `ruvio gateway`, and keeps it running; nothing changes in the server itself. It needs
+a password (`requirepass` or an ACL user) and a RESP port without TLS. See
+[HTTP_GATEWAY.md](HTTP_GATEWAY.md), also for the `RUVIO_GATEWAY_*` limits.
 
 `hot_keys` / `RUVIO_HOT_KEYS` is a list of Redis-style `*` / `?` globs
 (`hot_keys = ["lock:*", "session:*"]` or `RUVIO_HOT_KEYS=lock:*,session:*`).

@@ -7,7 +7,7 @@ mod inline;
 mod one_or_many;
 mod parse;
 mod resp;
-mod table;
+pub(crate) mod table;
 pub(crate) use table::flags;
 pub(crate) use table::{
     CommandSpec, acl_canonical, acl_commands, command_index, commands as all_commands,

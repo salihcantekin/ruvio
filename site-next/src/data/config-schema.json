@@ -635,6 +635,15 @@
       "default": null
     },
     {
+      "env": "RUVIO_HTTP_ADDR",
+      "file": "http_address",
+      "flag": "--http-address",
+      "config_set": null,
+      "type": "string",
+      "values": [],
+      "default": null
+    },
+    {
       "env": "RUVIO_SCRIPT_MAX_BYTES",
       "file": "scripts.max_bytes",
       "flag": null,

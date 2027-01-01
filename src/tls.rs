@@ -165,20 +165,20 @@ impl ReplicaTlsClient {
 /// Client TLS material that is reloaded when its files change, as [`TlsAcceptor`] does: the
 /// coordinator's connections to the other coordinators and to data nodes. Trusts `ca`, and
 /// presents `pair` to a server that asks for a client certificate.
-#[cfg(feature = "coordinator")]
+#[cfg(any(feature = "coordinator", feature = "gateway"))]
 pub struct TlsDialer {
     ca: PathBuf,
     pair: Option<(PathBuf, PathBuf)>,
     loaded: Mutex<LoadedClient>,
 }
 
-#[cfg(feature = "coordinator")]
+#[cfg(any(feature = "coordinator", feature = "gateway"))]
 struct LoadedClient {
     config: Arc<ClientConfig>,
     mtimes: [Option<SystemTime>; 3],
 }
 
-#[cfg(feature = "coordinator")]
+#[cfg(any(feature = "coordinator", feature = "gateway"))]
 impl TlsDialer {
     pub fn load(ca: PathBuf, pair: Option<(PathBuf, PathBuf)>) -> io::Result<Self> {
         install_crypto_provider();

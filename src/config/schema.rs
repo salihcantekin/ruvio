@@ -464,6 +464,13 @@ pub const SETTINGS: &[Setting] = &[
         Text,
     ),
     row(
+        "RUVIO_HTTP_ADDR",
+        "http_address",
+        "--http-address",
+        "",
+        Text,
+    ),
+    row(
         "RUVIO_SCRIPT_MAX_BYTES",
         "scripts.max_bytes",
         "",

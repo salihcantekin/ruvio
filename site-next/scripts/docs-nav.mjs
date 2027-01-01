@@ -95,6 +95,7 @@ export const GROUPS = [
     items: [
       { src: "docs/RECOVERY.md", label: "Recovery and backup" },
       { src: "docs/COORDINATOR.md", label: "Automatic failover" },
+      { src: "docs/HTTP_GATEWAY.md", label: "HTTP gateway" },
       { src: "docs/RESILIENCE.md", label: "Resilience tests" },
       { src: "docs/OBSERVABILITY.md", label: "Observability" },
       { src: "docs/LIMITS.md", label: "Limits" },

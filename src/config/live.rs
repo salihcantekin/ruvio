@@ -69,6 +69,7 @@ pub const RESTART_ONLY_SETTINGS: &[&str] = &[
     "dir",
     "durability",
     "hot-keys",
+    "http-address",
     "max-arguments",
     "max-command-bytes",
     "max-connection-buffer-bytes",

@@ -403,6 +403,29 @@ fn rejects_unknown_file_fields_and_overlapping_metrics() {
     config.validate().unwrap();
 }
 
+#[cfg(feature = "gateway")]
+#[test]
+fn http_address_is_checked() {
+    let mut config = AppConfig {
+        shards: 2,
+        http_address: Some("0.0.0.0:8080".into()),
+        ..AppConfig::default()
+    };
+
+    config.validate().unwrap();
+    for (http, error) in [
+        ("localhost:8080", "numeric"),
+        ("0.0.0.0:6380", "RESP listener"),
+    ] {
+        config.http_address = Some(http.into());
+        assert!(config.validate().unwrap_err().contains(error), "{http}");
+    }
+    config.http_address = Some("127.0.0.1:8080".into());
+    config.security.tls_cert = "cert.pem".into();
+    config.security.tls_key = "key.pem".into();
+    assert!(config.validate().unwrap_err().contains("TLS"));
+}
+
 #[test]
 fn consecutive_shard_ports_are_accepted() {
     let config = AppConfig {
@@ -1300,6 +1323,7 @@ fn schema_sample(setting: &super::schema::Setting) -> (String, String) {
         "replication.listen" => "127.0.0.1:27100",
         "replication.primary" => "10.0.0.9:27100",
         "metrics_address" => "127.0.0.1:9100",
+        "http_address" => "127.0.0.1:8080",
         "cpu_set" => "0-1",
         "notify_keyspace_events" => "KEA",
         "cluster_group" => "a",

@@ -168,6 +168,8 @@ pub struct AppConfig {
     pub security: SecurityConfig,
     pub memory: MemoryLimits,
     pub metrics_address: Option<String>,
+    /// Where `ruvio gateway` serves HTTP next to this server; unset, it does not run.
+    pub http_address: Option<String>,
     pub scripts: ScriptLimits,
     pub hot_keys: Vec<Vec<u8>>,
     /// Original `notify-keyspace-events` letters. Empty disables the feature.
@@ -519,6 +521,9 @@ impl AppConfig {
         if let Some(value) = get("RUVIO_METRICS_ADDR") {
             self.metrics_address = if value.is_empty() { None } else { Some(value) };
         }
+        if let Some(value) = get("RUVIO_HTTP_ADDR") {
+            self.http_address = if value.is_empty() { None } else { Some(value) };
+        }
 
         apply_usize(&get, "RUVIO_SCRIPT_MAX_BYTES", &mut self.scripts.max_bytes)?;
         apply_usize(
@@ -824,6 +829,8 @@ impl AppConfig {
             }
         }
 
+        self.validate_http_address()?;
+
         if self.replication.role != ReplicationRole::Off && !self.persistence.profile.uses_wal() {
             return Err("replication requires a WAL-backed durability profile".into());
         }
@@ -859,6 +866,35 @@ impl AppConfig {
             if listener_ranges_overlap(base, metrics, self.shards) {
                 return Err("replication port range overlaps the metrics listener range".into());
             }
+        }
+
+        Ok(())
+    }
+
+    fn validate_http_address(&self) -> Result<(), String> {
+        let Some(http) = &self.http_address else {
+            return Ok(());
+        };
+        let http: SocketAddr = http
+            .parse()
+            .map_err(|_| "http_address must be a numeric socket address")?;
+        let resp: SocketAddr = self
+            .address
+            .parse()
+            .map_err(|_| "address must be a numeric socket address")?;
+        let first = usize::from(resp.port());
+
+        if !cfg!(feature = "gateway") {
+            return Err("http_address needs a build with the gateway feature".into());
+        }
+        if (first..first + self.shards).contains(&usize::from(http.port())) {
+            return Err("http_address is a port of the RESP listener".into());
+        }
+        if self.security.tls_enabled() {
+            return Err(
+                "http_address does not work with TLS on the RESP port; run `ruvio gateway --backend-ca` by itself"
+                    .into(),
+            );
         }
 
         Ok(())
@@ -1013,6 +1049,10 @@ impl AppConfig {
             (
                 "metrics-address".into(),
                 self.metrics_address.clone().unwrap_or_default(),
+            ),
+            (
+                "http-address".into(),
+                self.http_address.clone().unwrap_or_default(),
             ),
             ("metrics-token".into(), redact(&self.security.metrics_token)),
             (
@@ -1255,6 +1295,7 @@ impl Default for AppConfig {
             security: SecurityConfig::default(),
             memory: MemoryLimits::default(),
             metrics_address: None,
+            http_address: None,
             scripts: ScriptLimits::default(),
             hot_keys: Vec::new(),
             notify_keyspace_events: String::new(),
@@ -1299,6 +1340,7 @@ struct FileConfig {
     security: SecurityFileConfig,
     memory: MemoryFileConfig,
     metrics_address: Option<String>,
+    http_address: Option<String>,
     scripts: ScriptFileConfig,
     hot_keys: Option<Vec<String>>,
     notify_keyspace_events: Option<String>,
@@ -1350,6 +1392,9 @@ impl FileConfig {
 
         if let Some(value) = self.metrics_address {
             config.metrics_address = if value.is_empty() { None } else { Some(value) };
+        }
+        if let Some(value) = self.http_address {
+            config.http_address = if value.is_empty() { None } else { Some(value) };
         }
 
         if let Some(value) = self.hot_keys {
@@ -2735,6 +2780,12 @@ fn overlay_config(table: &mut toml::Table, loaded: &AppConfig, effective: &AppCo
         &["metrics_address"],
         &loaded.metrics_address,
         &effective.metrics_address,
+    );
+    sync_optional_text(
+        table,
+        &["http_address"],
+        &loaded.http_address,
+        &effective.http_address,
     );
     sync_usize(
         table,
