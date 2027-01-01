@@ -77,8 +77,8 @@ type Options struct {
 	// the config's RootCAs (the system roots when nil) unless the config sets
 	// InsecureSkipVerify, which removes the protection TLS gives against someone in the
 	// middle and is meant for throwaway tests. ServerName defaults to the host of the
-	// address being dialed. Set RootCAs for a private CA and Certificates for a server
-	// that demands client certificates. The handshake is part of the connect, so a refused
+	// address being dialed. For wss see WebSocketURL. Set RootCAs for a private CA and
+	// Certificates for a server that demands client certificates. The handshake is part of the connect, so a refused
 	// certificate fails the connect. It does not apply when Dial is set: return your own
 	// *tls.Conn from Dial then. Default nil: plain TCP.
 	TLS *tls.Config
@@ -112,6 +112,16 @@ type Options struct {
 	// the master when no coordinator names a primary. AUTH credentials go to coordinators
 	// and data nodes alike. Ignored with Cluster or DisableFollowPrimary. Default empty.
 	SentinelMaster string
+	// WebSocketURL, when set, connects through Ruvio's HTTP gateway with a WebSocket in place
+	// of TCP: ws://host[:port][/path] or wss://... (default port 80 or 443, default path
+	// /ws). It replaces Addr, which is then ignored. A password is required, from Password
+	// or from user:password@ in the URL (percent-encoded; Username and Password win); it is
+	// sent with the upgrade request, so no AUTH follows, and ws:// sends it unencrypted.
+	// wss uses TLS as configured, or the system roots when TLS is nil. Dial, when set,
+	// supplies the TCP connection and the client runs TLS on it, unless Dial returns a
+	// *tls.Conn. One server only: Cluster, Seeds, SentinelMaster, ReadPolicy and TLS with
+	// ws:// are refused, and every command fails with that error. Default empty.
+	WebSocketURL string
 }
 
 // ReadPolicy is where a cluster client sends read-only commands: those the server flags
@@ -155,7 +165,8 @@ type Client struct {
 	closed atomic.Bool
 	db     atomic.Int64
 
-	cl *cluster // non-nil when Options.Cluster is set
+	cl *cluster  // non-nil when Options.Cluster is set
+	ws *wsTarget // non-nil when Options.WebSocketURL is set
 
 	// addrs is the list of addresses to dial: Options.Seeds, or Options.Addr alone. at is
 	// the index of the address of the last successful dial, where a dedicated or Pub/Sub
@@ -204,7 +215,13 @@ func NewClient(opts Options) *Client {
 		opts.CommandTimeout = defaultCommandTimeout
 	}
 	c := &Client{opts: opts}
-	if len(opts.Seeds) > 0 {
+	if opts.WebSocketURL != "" {
+		c.useWebSocket()
+		opts = c.opts
+	}
+	if c.ws != nil || c.cfgErr != nil {
+		c.addrs = []string{c.opts.Addr}
+	} else if len(opts.Seeds) > 0 {
 		c.cfgErr = checkSeeds(opts.Seeds)
 		c.addrs = append([]string(nil), opts.Seeds...)
 		c.opts.Addr = c.addrs[0]
@@ -225,6 +242,17 @@ func NewClient(opts Options) *Client {
 		c.cl = newCluster(c)
 	}
 	return c
+}
+
+// useWebSocket applies Options.WebSocketURL: one address, and none of the options that need
+// more than one server. The credential moves to the upgrade request, so no AUTH is sent.
+func (c *Client) useWebSocket() {
+	c.ws, c.cfgErr = parseWebSocket(c.opts)
+	if c.ws != nil {
+		c.opts.Addr = c.ws.addr
+	}
+	c.opts.Username, c.opts.Password = "", ""
+	c.opts.Cluster, c.opts.Seeds, c.opts.SentinelMaster = false, nil, ""
 }
 
 // checkSeeds reports the first entry of seeds that is not host:port with a port from 1 to
@@ -366,8 +394,11 @@ func (c *Client) dialAt(ctx context.Context, onPush func(Value), start int) (*co
 }
 
 // transport opens the network connection to addr: Options.Dial when set, otherwise TCP, wrapped in TLS
-// when Options.TLS is set.
+// when Options.TLS is set. With Options.WebSocketURL it is the upgraded WebSocket.
 func (c *Client) transport(ctx context.Context, addr string) (net.Conn, error) {
+	if c.ws != nil {
+		return c.dialWebSocket(ctx)
+	}
 	if c.opts.Dial != nil {
 		return c.opts.Dial(ctx, "tcp", addr)
 	}
@@ -387,6 +418,9 @@ func (c *Client) dialAddr(ctx context.Context, onPush func(Value), idx int, addr
 	}
 	nc, err := c.transport(ctx, addr)
 	if err != nil {
+		if isServerErr(err) { // a WebSocket upgrade refused the credential
+			return nil, err
+		}
 		return nil, &connectError{err}
 	}
 	if tc, ok := nc.(*net.TCPConn); ok {
@@ -395,8 +429,8 @@ func (c *Client) dialAddr(ctx context.Context, onPush func(Value), idx int, addr
 	cn := newConn(nc, onPush)
 	cn.timeout = c.opts.CommandTimeout
 	cn.addr = int32(idx)
-	if onPush != nil || c.opts.Protocol == 3 {
-		cn.keepReading() // push frames can arrive with no call pending
+	if onPush != nil || c.opts.Protocol == 3 || c.ws != nil {
+		cn.keepReading() // push frames and WebSocket pings can arrive with no call pending
 	}
 	if err := c.handshake(ctx, cn); err != nil {
 		cn.close()
