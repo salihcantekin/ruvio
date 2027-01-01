@@ -354,8 +354,9 @@ identities and may be `0`. `max_commands_per_second` /
 cap cannot exceed `max_global`.
 
 WAL-backed profiles exclusively lock `<data_dir>/LOCK` before opening a
-listener. `everysec` acknowledges after the bytes are written to the kernel and
-runs `fdatasync` in the background every `sync_interval_ms` (default 1000).
+listener. That lock is not enough on an NFS or SMB share, so a start there logs a warning (see
+[SUPPORT_MATRIX.md](SUPPORT_MATRIX.md#kernel-and-filesystem)). `everysec` acknowledges
+after the bytes are written to the kernel and runs `fdatasync` in the background every `sync_interval_ms` (default 1000).
 Each shard's WAL writer thread does the writing, so a disk that stops answering
 for a few seconds holds the replies of writes (and of reads that could see
 them), not the shard: `PING`, `ROLE` and `INFO` are still answered. The writer

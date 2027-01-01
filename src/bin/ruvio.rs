@@ -553,6 +553,16 @@ fn operational_checks(config: &ruvio::AppConfig) -> Result<(), String> {
         })?;
 
         let _ = std::fs::remove_file(&probe);
+
+        if let Some(filesystem) =
+            ruvio::persistence::network_filesystem(&config.persistence.data_dir)
+        {
+            tracing::warn!(
+                data_dir = %config.persistence.data_dir.display(),
+                filesystem,
+                "the data directory is on a network filesystem, which is not supported for durable data: after a storage outage a second server can open the same directory and acknowledged writes can be lost; use a local or block disk, and replication to move to another host"
+            );
+        }
     }
 
     #[cfg(target_os = "linux")]

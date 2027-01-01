@@ -1,6 +1,7 @@
 mod codec;
 mod crash;
 mod durable_sequence;
+mod network_mount;
 mod signature;
 mod snapshot;
 mod sync_worker;
@@ -42,6 +43,7 @@ pub(crate) use snapshot::{
 pub(crate) use snapshot::{ResyncBytes, decode_snapshot_blob, load_resync_bytes};
 
 pub use durable_sequence::DurableSequence;
+pub use network_mount::network_filesystem;
 pub use signature::{BackupSeal, verify_backup_signature};
 
 pub use tooling::{
