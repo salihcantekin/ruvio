@@ -514,25 +514,15 @@ impl CheckpointManager {
         files: &[ShardFile],
     ) -> Result<(), PersistenceError> {
         #[cfg(test)]
-        {
-            let delay = COMMIT_DELAYS
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .iter_mut()
-                .find(|(dir, _, _)| *dir == self.config.data_dir)
-                .map(|(_, delay, delayed)| {
-                    *delayed += 1;
-                    *delay
-                });
-
-            if let Some(delay) = delay {
-                std::thread::sleep(delay);
-            }
-        }
+        delay_commit(&self.config.data_dir);
+        // Held until the round is published: once a test has made commits fail, none that began
+        // before it publishes any more.
         #[cfg(test)]
-        if let Some((_, left)) = FAILING_COMMITS
+        let mut failing = FAILING_COMMITS
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
+            .unwrap_or_else(|error| error.into_inner());
+        #[cfg(test)]
+        if let Some((_, left)) = failing
             .iter_mut()
             .find(|(dir, left)| *dir == self.config.data_dir && *left > 0)
         {

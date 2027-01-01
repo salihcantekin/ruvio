@@ -98,6 +98,11 @@ replication listener, a restart on the same address) the test takes a block from
 `test_ports::reserve()` and holds it for the server's whole life. A port picked by binding and
 closing a socket, a fixed port, or a port in the OS's ephemeral range (Linux 32768-60999,
 macOS and Windows 49152-65535) can be taken by a parallel test before the server binds it.
+A closed connection keeps its port for a while (two minutes on Windows), so a loop that asks a
+server many times keeps one connection open. The suite still needs more than the 16,384 ports
+of Windows within two minutes: the wide CI widens the range there, and
+`netsh int ipv4 set dynamicport tcp start=32768 num=32768` (as an administrator) does it on
+your own machine.
 
 **Waiting.** No sleep followed by an assertion. A test waits for the condition itself (a
 reply, an `INFO` field, a file) by polling it against a deadline of 15-30 s, which a passing

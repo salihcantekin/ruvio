@@ -37,11 +37,47 @@ pub(crate) use writer::SnapshotWriter;
 pub(crate) static CARRY_DELAYS: std::sync::Mutex<Vec<(PathBuf, std::time::Duration)>> =
     std::sync::Mutex::new(Vec::new());
 
-/// Data directories whose round commits take this much longer (a slow disk's syncs), with
-/// the number of commits delayed so far.
+/// Data directories whose round commits take longer (a slow disk's syncs).
 #[cfg(test)]
-pub(crate) static COMMIT_DELAYS: std::sync::Mutex<Vec<(PathBuf, std::time::Duration, u32)>> =
+pub(crate) static COMMIT_DELAYS: std::sync::Mutex<Vec<SlowCommitDir>> =
     std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(crate) struct SlowCommitDir {
+    pub(crate) dir: PathBuf,
+    pub(crate) delay: std::time::Duration,
+    /// Commits whose delay began, and those whose delay is over.
+    pub(crate) started: u32,
+    pub(crate) finished: u32,
+    /// Delayed commits that ran on a shard's own thread.
+    pub(crate) on_shard_thread: u32,
+}
+
+#[cfg(test)]
+fn delay_commit(data_dir: &Path) {
+    let on_shard_thread = super::wal::on_shard_thread();
+    let with_entry = |change: &dyn Fn(&mut SlowCommitDir)| {
+        COMMIT_DELAYS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter_mut()
+            .find(|slow| slow.dir == data_dir)
+            .map(|slow| {
+                change(slow);
+                slow.delay
+            })
+    };
+    let delay = with_entry(&|slow| {
+        slow.started += 1;
+        slow.on_shard_thread += u32::from(on_shard_thread);
+    });
+
+    if let Some(delay) = delay {
+        std::thread::sleep(delay);
+        with_entry(&|slow| slow.finished += 1);
+    }
+}
 
 /// Data directories whose next round commits fail before `CURRENT` changes, as many as the
 /// count says (the round is not published).

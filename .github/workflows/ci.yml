@@ -48,11 +48,23 @@ jobs:
         if: runner.os == 'Linux'
       - run: cargo clippy --all-targets --all-features -- -D warnings
         if: runner.os == 'Linux'
+      # Windows gives outgoing connections 16,384 ports and holds each for two minutes after the
+      # close; the tests open more than that. From 32768 up, as on Linux: the ports the tests
+      # reserve are below (src/test_ports.rs).
+      - name: Use the port range of Linux
+        if: runner.os == 'Windows'
+        run: netsh int ipv4 set dynamicport tcp start=32768 num=32768
       # Each test in its own process with a time limit (.config/nextest.toml), so a hang
       # fails with the test's name, and every failing test is listed, not only the first binary's.
       - name: Tests
         run: cargo nextest run --locked --profile ci --lib --bins --tests
         timeout-minutes: 25
+      - name: Ports still held
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          netsh int ipv4 show dynamicport tcp
+          Get-NetTCPConnection | Group-Object State -NoElement | Sort-Object Count -Descending | Format-Table -AutoSize
       - run: cargo run --example 04_store_smoke
 
   supply-chain:
@@ -302,7 +314,8 @@ jobs:
       RUSTUP_TOOLCHAIN: nightly
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@f08ac54821369508305fcb9e0121ec6e30ae9ada # nightly
+      # Not the pinned action: its pins name one release, and an update bot moved this one off nightly.
+      - run: rustup toolchain install nightly --profile minimal
       # Also keeps the installed cargo-fuzz binary, so the install below is a no-op on a warm cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -321,9 +334,7 @@ jobs:
       ASAN_OPTIONS: "detect_leaks=1:detect_stack_use_after_return=1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@f08ac54821369508305fcb9e0121ec6e30ae9ada # nightly
-        with:
-          components: rust-src
+      - run: rustup toolchain install nightly --profile minimal --component rust-src
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2 # v2
         with:
@@ -378,9 +389,7 @@ jobs:
       PROPTEST_CASES: "2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@f08ac54821369508305fcb9e0121ec6e30ae9ada # nightly
-        with:
-          components: miri
+      - run: rustup toolchain install nightly --profile minimal --component miri,rust-src
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - id: nightly
         run: echo "version=$(rustc +nightly -V | tr -cd '[:alnum:].-')" >> "$GITHUB_OUTPUT"

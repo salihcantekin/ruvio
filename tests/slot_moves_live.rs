@@ -178,8 +178,19 @@ fn a_move_killed_at_any_step_leaves_each_key_once_on_its_owner() {
         assert_eq!(client.call(&["RUVIO", "MOVESLOTS", "0-4095", target]), "OK");
         let deadline = Instant::now() + Duration::from_secs(20);
 
-        while !status(&mut client).contains("done") {
-            assert!(Instant::now() < deadline, "{}", status(&mut client));
+        loop {
+            let status = status(&mut client);
+
+            if status.contains("done") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{status}");
+            // A target shard that stalls for a second (the disk of a loaded machine) gives the
+            // move up and the range stays: asked for again.
+            if status.contains("cancelled") {
+                assert!(status.contains("in time"), "{status}");
+                assert_eq!(client.call(&["RUVIO", "MOVESLOTS", "0-4095", target]), "OK");
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
         server.restart();
