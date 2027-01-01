@@ -15,6 +15,13 @@ unsupported until it appears here.
 - WAL and snapshot directories should live on a local POSIX filesystem with
   working directory `fsync` (ext4, XFS, APFS). Network filesystems and
   `tmpfs` without durability are not a supported durability target.
+- A block disk attached over the network (a cloud managed disk, iSCSI) with a local
+  filesystem on it counts as local. Attach it to one host at a time.
+- NFS and SMB shares are not supported: when a server loses its storage connection, a second
+  server can open the same directory, and when the connection is back the first one goes on
+  acknowledging writes that are lost or damage the log. The server starts there, and logs a
+  warning (on Linux, and on Windows for a `\\server\share` path or a mapped drive; not on
+  macOS). Use [replication](CLUSTER.md#replication) to move to another host.
 - Container images run as UID 10001, write only to `RUVIO_DATA_DIR` (default
   `/data`), and stop on `SIGTERM`. Read-only root filesystems are supported
   when `/data` is a writable volume.
