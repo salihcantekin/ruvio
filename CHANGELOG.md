@@ -10,6 +10,8 @@ Notable changes to the Ruvio server (`ruvio`, `ruvio-ctl`, the Docker image and 
 
 - Security: `serde_json` is updated to 1.0.158, which fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. Upgrading is recommended for every server.
 
+- Fixed: with `down_after_ms` near 1 second, the coordinators could fail to replace a primary whose host was lost. Such a host refuses no connection, so each look at it took a second, and the coordinators took in the other members' answers only after it, too old by then to choose a replica by. Each member is now looked at on its own, and the leader no longer waits for a silent coordinator once a majority agrees. The default `down_after_ms` (3000) left room for that wait. Windows was affected also when only the process died, as it takes about 2 seconds to refuse a connection. Verified: a test with a silent primary and coordinator, which got no failover in 30 s before and passes in 4 s now; Windows by CI.
+
 - Server: a start (and `--check-config`) logs a warning when the data directory is on NFS or SMB, which are not supported for durable data: after a storage outage a second server can open the same directory and acknowledged writes can be lost. The server still starts. Linux, and network paths on Windows; not macOS. Verified: on real NFS 4.1, SMB 3.1.1, iSCSI and local ext4 mounts in virtual machines (Linux 6.8), through a bind mount and a path with a space; Windows only type-checked, not run.
 
 - Documentation: the testing page gives the cause found later for the service stops of the second 23-hour Azure soak (Ubuntu's automatic package update) and for its unknown operations, and the client behaviour page says from which version each client has the outage fallback.

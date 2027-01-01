@@ -1095,31 +1095,39 @@ fn missing(sighting: &Sighting, committed: &[u64]) -> String {
         .join(", ")
 }
 
-/// Pings every member of every group, every `ping_interval`.
+/// Pings every member of every group, every `ping_interval`, each on its own: an answer counts
+/// when it arrives, and a member that takes long (a lost host never refuses the connection) is
+/// pinged again once its look ended. Waiting for it would age the answers of the others past a
+/// short `down_after`, and leave no replica to promote when the primary's host is lost.
 pub async fn watch(config: Arc<CoordinatorConfig>, machine: StateMachine, sightings: Sightings) {
     let mut tick = tokio::time::interval(config.ping_interval);
+    let mut looks: HashMap<(String, String), tokio::task::JoinHandle<()>> = HashMap::new();
 
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        let mut looks = Vec::new();
         let cluster = config.groups.iter().any(|group| group.shards.is_some());
 
+        looks.retain(|_, look| !look.is_finished());
         for group in &config.groups {
             for member in machine.group(group).members {
+                let key = (group.name.clone(), member.address.to_string());
+
+                if looks.contains_key(&key) {
+                    continue;
+                }
+                let (name, address) = key.clone();
                 let auth = config.auth.clone();
-                let name = group.name.clone();
+                let sightings = sightings.clone();
 
-                looks.push(tokio::spawn(async move {
-                    let sighting = look(&member, auth.as_deref(), cluster).await;
-
-                    (name, member.address.to_string(), sighting)
-                }));
-            }
-        }
-        for look in looks {
-            if let Ok((name, address, Some(sighting))) = look.await {
-                sightings.set(&name, &address, sighting);
+                looks.insert(
+                    key,
+                    tokio::spawn(async move {
+                        if let Some(sighting) = look(&member, auth.as_deref(), cluster).await {
+                            sightings.set(&name, &address, sighting);
+                        }
+                    }),
+                );
             }
         }
     }
@@ -1171,6 +1179,7 @@ async fn objectively_down(
     });
     let mut calls = tokio::task::JoinSet::new();
     let voters = coordinators(config, raft);
+    let majority = quorum(voters.len());
 
     for (id, address) in &voters {
         if *id == config.id {
@@ -1220,12 +1229,14 @@ async fn objectively_down(
         heard_down += usize::from(heard.is_some_and(is_down));
         ended += usize::from(peer_ended);
         lease_on |= peer_lease_on;
+        // Decided, whatever the others say: a coordinator lost with the primary's host would
+        // otherwise hold the failover up until the replicas' answers are too old to choose by.
+        if heard_down >= majority && ended >= majority {
+            break;
+        }
     }
 
-    (
-        verdict(heard_down, ended, lease_on, quorum(voters.len())),
-        lease_on,
-    )
+    (verdict(heard_down, ended, lease_on, majority), lease_on)
 }
 
 /// Asked before each command to a data node: whether this coordinator may still act on them.

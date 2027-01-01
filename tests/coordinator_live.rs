@@ -1486,6 +1486,8 @@ fn a_slot_range_moves_between_groups_while_a_client_keeps_writing() {
                 if stop.load(std::sync::atomic::Ordering::Acquire) {
                     break;
                 }
+                // Every write is a connection: see `primary_cut_from_the_coordinators`.
+                std::thread::sleep(Duration::from_millis(2));
                 // A frozen range is waited for, but not forever: a regression that never thaws
                 // must fail the test instead of hanging the job.
                 let patience = std::time::Instant::now();
@@ -1644,6 +1646,8 @@ fn a_rebalance_evens_out_the_slots_in_moves_while_a_client_keeps_writing() {
                 if stop.load(std::sync::atomic::Ordering::Acquire) {
                     break;
                 }
+                // Every write is a connection: see `primary_cut_from_the_coordinators`.
+                std::thread::sleep(Duration::from_millis(2));
                 let patience = std::time::Instant::now();
                 loop {
                     assert!(
@@ -2084,6 +2088,8 @@ fn primary_cut_from_the_coordinators(lease_ms: Option<u64>) -> CutResult {
             result.promoted = Instant::now();
             break;
         }
+        // Every question is a connection, and macOS and Windows have only about 16,000 ports.
+        std::thread::sleep(Duration::from_millis(5));
     }
     // After the failover the old primary still answers as it did.
     let mut reply = None;
@@ -2153,6 +2159,42 @@ fn without_the_lease_a_primary_cut_from_the_coordinators_keeps_writing() {
 
     assert!(result.first_refused.is_none());
     assert!(result.last_taken.is_some());
+}
+
+/// A lost host refuses no connection: whoever asks it waits until the call times out. With a
+/// `down_after_ms` no longer than that wait (1 s), the group still fails over when the host
+/// ran the primary and a coordinator.
+#[test]
+fn a_silent_host_with_the_primary_and_a_coordinator_is_failed_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let group = Group::new();
+    let mut nodes = [
+        group.node(dir.path(), 0, None),
+        group.node(dir.path(), 1, Some(0)),
+        group.node(dir.path(), 2, Some(0)),
+    ];
+    let mut coordinators: Vec<Process> = (0..3)
+        .map(|index| group.coordinator(dir.path(), index))
+        .collect();
+
+    wait_until("the coordinators to agree on the primary", || {
+        (0..3).all(|index| group.primary_by(index) == Some(0))
+    });
+    nodes[0].kill();
+    coordinators[2].kill();
+    // In their place, listeners that never answer: the kernel takes the connections.
+    let mut silent = Vec::new();
+
+    for address in [group.resp[0], group.coordinators[2]] {
+        wait_until("the port of a killed process to be free", || {
+            std::net::TcpListener::bind(address)
+                .map(|listener| silent.push(listener))
+                .is_ok()
+        });
+    }
+    wait_until("a failover", || {
+        (0..2).all(|index| group.primary_by(index).is_some_and(|node| node != 0))
+    });
 }
 
 /// With the lease, a member that accepts connections but never answers (a stalled host)
