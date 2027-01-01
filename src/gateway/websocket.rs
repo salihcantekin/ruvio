@@ -1,10 +1,7 @@
 //! RESP inside WebSocket binary messages: one client connection becomes one server connection,
 //! and the bytes pass through as they are. Message boundaries carry no meaning.
 
-use std::{
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
-};
+use std::time::Duration;
 
 use aws_lc_rs::digest;
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -22,8 +19,6 @@ const BUFFER_BYTES: usize = 64 * 1024;
 /// Proxies cut a connection that is silent for a few minutes (Azure App Service after about
 /// four), so a ping goes out more often than that.
 pub(super) const PING_INTERVAL: Duration = Duration::from_secs(50);
-/// Pings without any byte back before the client counts as gone.
-const MISSED_PINGS: u32 = 3;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Longest header of a frame this side writes.
 const HEADER_BYTES: usize = 10;
@@ -261,7 +256,7 @@ impl<W: AsyncWrite> Output<W> {
     }
 }
 
-/// Moves bytes both ways until one side ends, the client falls silent or `stop` turns true.
+/// Moves bytes both ways until one side ends or `stop` turns true.
 pub(super) async fn relay<C, S>(
     client: C,
     server: S,
@@ -274,7 +269,6 @@ pub(super) async fn relay<C, S>(
     let (mut from_client, half) = tokio::io::split(client);
     let (mut from_server, mut to_server) = tokio::io::split(server);
     let to_client = Mutex::new(Output { half, torn: false });
-    let heard = AtomicBool::new(true);
     // Only the newest ping needs an answer.
     let (pinged, mut pings) = watch::channel(Vec::new());
 
@@ -290,7 +284,6 @@ pub(super) async fn relay<C, S>(
                 Ok(read) => read,
             };
 
-            heard.store(true, Ordering::Relaxed);
             let decoded = decoder.feed(&buffer[..read], &mut data, &mut controls);
 
             if !data.is_empty() {
@@ -337,26 +330,16 @@ pub(super) async fn relay<C, S>(
         }
         GOING_AWAY
     };
+    // Clients that read only while they wait for a reply answer a ping late, so a missing answer
+    // means nothing. A client that is gone makes the write fail once TCP gives up on it.
     let keep_alive = async {
-        let mut missed = 0;
-
         loop {
             sleep(ping_interval).await;
-            if heard.swap(false, Ordering::Relaxed) {
-                missed = 0;
-            } else {
-                missed += 1;
-                if missed == MISSED_PINGS {
-                    return GOING_AWAY;
-                }
-            }
             // A reply on its way keeps the connection busy as well as a ping does.
-            if let Ok(mut client) = to_client.try_lock() {
-                let ping = client.send_control(PING, b"");
-
-                if !matches!(timeout(ping_interval * MISSED_PINGS, ping).await, Ok(true)) {
-                    return GOING_AWAY;
-                }
+            if let Ok(mut client) = to_client.try_lock()
+                && !client.send_control(PING, b"").await
+            {
+                return GOING_AWAY;
             }
         }
     };
@@ -505,20 +488,30 @@ mod tests {
     const LONG: Duration = Duration::from_secs(20);
 
     #[tokio::test]
-    async fn a_silent_client_is_pinged_and_then_dropped() {
+    async fn a_client_that_answers_no_ping_stays_connected() {
         let (mut client, near) = tokio::io::duplex(1024);
-        let (_server, backend) = tokio::io::duplex(1024);
-        let (_stop, stopping) = watch::channel(false);
-        let relay = tokio::spawn(relay(near, backend, stopping, Duration::from_millis(20)));
-        let mut received = Vec::new();
+        let (mut server, backend) = tokio::io::duplex(1024);
+        let (stop, stopping) = watch::channel(false);
+        let relay = tokio::spawn(relay(near, backend, stopping, Duration::from_millis(10)));
+        let mut pings = [0; 20];
+        let mut command = [0; 4];
 
-        timeout(LONG, client.read_to_end(&mut received))
+        timeout(LONG, client.read_exact(&mut pings))
             .await
-            .expect("the relay ends")
+            .expect("ten pings")
             .unwrap();
-        relay.await.unwrap();
-        assert!(received.starts_with(&[0x89, 0]), "{received:?}");
-        assert!(received.ends_with(&[0x88, 2, 3, 233]), "{received:?}");
+        assert_eq!(pings, [[0x89, 0]; 10].concat()[..]);
+        client
+            .write_all(&client_frame(0x82, b"PING"))
+            .await
+            .unwrap();
+        timeout(LONG, server.read_exact(&mut command))
+            .await
+            .expect("the command arrives")
+            .unwrap();
+        assert_eq!(&command, b"PING");
+        stop.send_replace(true);
+        timeout(LONG, relay).await.expect("the relay ends").unwrap();
     }
 
     #[tokio::test]
