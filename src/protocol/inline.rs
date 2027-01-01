@@ -102,6 +102,13 @@ pub(super) fn split_inline_arguments(line: &[u8]) -> Result<Vec<Vec<u8>>, Protoc
     }
 }
 
+/// `POST` and `Host:` are no commands, but every HTTP/1.1 request starts with one of them or
+/// has the other before its body. The error is fatal, so a body a web page sent to this port
+/// is never read as commands. Redis closes such a connection too.
+fn is_http_line(name: &[u8]) -> bool {
+    name.eq_ignore_ascii_case(b"POST") || name.eq_ignore_ascii_case(b"Host:")
+}
+
 /// Parse one inline command line from the start of `bytes`.
 pub(super) fn parse_inline_command(
     bytes: &[u8],
@@ -134,6 +141,10 @@ pub(super) fn parse_inline_command(
             message: "empty inline command",
             consumed,
         });
+    }
+
+    if is_http_line(&arguments[0]) {
+        return Err(ProtocolError::Invalid("this port does not speak HTTP"));
     }
 
     if arguments.len() > limits.max_arguments {
@@ -174,6 +185,17 @@ mod tests {
         assert!(split(r#"SET k "abc"#).is_err());
         assert!(split(r#"SET k "abc"x"#).is_err());
         assert!(split("   ").unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_http_request_is_a_fatal_error() {
+        let limits = ProtocolLimits::default();
+        for line in ["POST / HTTP/1.1\r\n", "host: 127.0.0.1:6379\r\n"] {
+            assert!(matches!(
+                parse_inline_command(line.as_bytes(), limits),
+                Err(ProtocolError::Invalid(_))
+            ));
+        }
     }
 
     #[test]
