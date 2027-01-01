@@ -25,10 +25,12 @@ exclude = [
 undocumented_unsafe_blocks = "warn"
 
 [features]
-default = ["mimalloc-allocator", "coordinator"]
+default = ["mimalloc-allocator", "coordinator", "gateway"]
 mimalloc-allocator = ["dep:mimalloc"]
 # `ruvio coordinator`: automatic failover. Only that mode links the Raft library.
 coordinator = ["dep:openraft"]
+# `ruvio gateway` and `http_address`: HTTP in front of RESP, always in its own process.
+gateway = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:base64", "tokio/rt-multi-thread"]
 
 [dependencies]
 ahash = "0.8"
@@ -52,6 +54,11 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"
 socket2 = "0.6"
 # Pinned: the API may change before 1.0. `storage-v2` opens the log and state machine traits.
 openraft = { version = "=0.9.25", default-features = false, features = ["serde", "storage-v2"], optional = true }
+
+hyper = { version = "1", default-features = false, features = ["http1", "server"], optional = true }
+hyper-util = { version = "0.1", default-features = false, features = ["http1", "tokio", "server-graceful"], optional = true }
+http-body-util = { version = "0.1", optional = true }
+base64 = { version = "0.23", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

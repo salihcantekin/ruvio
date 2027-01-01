@@ -89,6 +89,9 @@ struct Cli {
     list_max_compact_value_bytes: Option<usize>,
     #[arg(long)]
     metrics_address: Option<String>,
+    /// Also serve HTTP here, through a `ruvio gateway` process (see docs/HTTP_GATEWAY.md).
+    #[arg(long)]
+    http_address: Option<String>,
     #[arg(long)]
     tls_cert: Option<PathBuf>,
     #[arg(long)]
@@ -125,6 +128,23 @@ enum Mode {
         /// Check the file and exit; for a cluster, print the map the data nodes start with.
         #[arg(long, default_value_t = false)]
         check: bool,
+    },
+    /// Serve HTTP in front of a server (see docs/HTTP_GATEWAY.md). The limits are read from
+    /// RUVIO_GATEWAY_* variables.
+    #[cfg(feature = "gateway")]
+    Gateway {
+        /// Where to serve HTTP [default: 127.0.0.1:8080].
+        #[arg(long)]
+        address: Option<String>,
+        /// The server, `host:port` [default: 127.0.0.1:6379].
+        #[arg(long)]
+        backend: Option<String>,
+        /// PEM file with the CA of the server's certificate; connects to it with TLS.
+        #[arg(long)]
+        backend_ca: Option<PathBuf>,
+        /// Stop when standard input ends. Set by a server that starts its own gateway.
+        #[arg(long, default_value_t = false, hide = true)]
+        stop_with_stdin: bool,
     },
 }
 
@@ -197,6 +217,17 @@ fn run() -> io::Result<()> {
         return run_coordinator(config, *check);
     }
 
+    #[cfg(feature = "gateway")]
+    if let Some(Mode::Gateway {
+        address,
+        backend,
+        backend_ca,
+        stop_with_stdin,
+    }) = cli.mode
+    {
+        return run_gateway(address, backend, backend_ca, stop_with_stdin);
+    }
+
     let config_path = ruvio::config::resolve_config_path(cli.config.as_deref());
     let check = cli.check_config;
     // A check reads the defaults in place of a missing file it was not pointed at, and
@@ -259,7 +290,51 @@ fn run() -> io::Result<()> {
     #[cfg(unix)]
     ignore_hangup();
 
+    #[cfg(feature = "gateway")]
+    let _gateway = ruvio::gateway::supervise::Supervisor::start(&config, shutdown.clone())?;
+
     ruvio::runtime::evented::run_with_force(&config, shutdown, force_promote_incomplete)
+}
+
+#[cfg(feature = "gateway")]
+fn run_gateway(
+    address: Option<String>,
+    backend: Option<String>,
+    backend_ca: Option<PathBuf>,
+    stop_with_stdin: bool,
+) -> io::Result<()> {
+    let mut config = ruvio::gateway::GatewayConfig::default();
+
+    config
+        .apply_environment(|name| std::env::var(name).ok())
+        .map_err(invalid_config)?;
+    if let Some(address) = address {
+        config.set_address(&address).map_err(invalid_config)?;
+    }
+    if let Some(backend) = backend {
+        config.backend = backend;
+    }
+    if backend_ca.is_some() {
+        config.backend_ca = backend_ca;
+    }
+    if !config.address.ip().is_loopback() {
+        tracing::warn!(
+            address = %config.address,
+            "the http gateway has no TLS of its own: passwords cross the network in the clear unless a proxy or the platform in front of it ends TLS"
+        );
+    }
+    let shutdown = ruvio::ShutdownToken::default();
+    let signal_token = shutdown.clone();
+
+    ctrlc::set_handler(move || signal_token.request())
+        .map_err(|error| io::Error::other(format!("failed to install signal handler: {error}")))?;
+    #[cfg(unix)]
+    ignore_hangup();
+    if stop_with_stdin {
+        ruvio::gateway::supervise::stop_with_stdin(shutdown.clone())?;
+    }
+
+    ruvio::gateway::run(config, shutdown)
 }
 
 /// `--check-config`: the checks a start runs before it opens a listener, plus the
@@ -475,6 +550,10 @@ fn apply_cli(config: &mut ruvio::AppConfig, cli: Cli) -> Result<(), String> {
         config.metrics_address = if value.is_empty() { None } else { Some(value) };
     }
 
+    if let Some(value) = cli.http_address {
+        config.http_address = if value.is_empty() { None } else { Some(value) };
+    }
+
     if let Some(value) = cli.tls_cert {
         config.security.tls_cert = value;
     }
@@ -498,6 +577,12 @@ fn operational_checks(config: &ruvio::AppConfig) -> Result<(), String> {
     if config.metrics_address.is_some() {
         tracing::warn!(
             "metrics_address is set but no HTTP metrics endpoint is served yet; read metrics with INFO prometheus"
+        );
+    }
+
+    if config.http_address.is_some() && !config.security.authentication_enabled() {
+        tracing::warn!(
+            "http_address is set without requirepass: HTTP requests are refused until a user with a password exists"
         );
     }
 

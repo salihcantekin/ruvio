@@ -20,6 +20,8 @@ pub mod coordinator;
 mod database;
 mod dump;
 pub mod engine;
+#[cfg(feature = "gateway")]
+pub mod gateway;
 mod geo;
 mod hot_store;
 mod id_map;

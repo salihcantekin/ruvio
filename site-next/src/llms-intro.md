@@ -16,5 +16,6 @@
 - `ruvio --check-config` validates a configuration without starting the server.
 - Each key is owned by one shard. Commands with several keys need the keys in the same hash slot (use a `{tag}` in the key names).
 - Replication, a cluster of 16384 slots, and automatic failover with `ruvio coordinator` are built in.
+- Commands over HTTP (JSON in the shape of the Upstash REST API) go through `ruvio gateway`, a separate process that is off by default; `RUVIO_HTTP_ADDR` starts it next to the server. The RESP port does not speak HTTP.
 - Store money and balances as integers in the smallest unit (`INCRBY`, `TAKE`, `TRANSFER`), not with `INCRBYFLOAT`.
 - License: server AGPL-3.0, client libraries MIT.

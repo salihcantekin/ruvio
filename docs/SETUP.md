@@ -231,6 +231,9 @@ settings without starting it ([Configuration](CONFIGURATION.md#checking-settings
 
 `Dockerfile.linux` is the same runtime, used by the benchmark script. It does not need `seccomp=unconfined`.
 
+To reach the server over HTTP as well, add `-e RUVIO_HTTP_ADDR=0.0.0.0:8080 -p 127.0.0.1:8080:8080`; see
+[HTTP_GATEWAY.md](HTTP_GATEWAY.md) for the requests and for Azure App Service.
+
 ## Operator UI
 
 The browser UI is the `salihcantekin/ruvio-ui` image. `linux`, `latest`, and

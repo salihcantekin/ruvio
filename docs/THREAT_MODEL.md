@@ -20,6 +20,7 @@ administrative command changes.
 | RESP listener | Shard owners, WAL, snapshots, ACL rule copies | Any TCP/TLS client |
 | Replication listener | Primary WAL shipper for up to 16 replicas | A replica that dials `replication.primary` |
 | Metrics HTTP listener | Same process, scrape-only | Any HTTP client on that bind |
+| HTTP gateway (`ruvio gateway`, off by default) | A separate process with no data and no stored password; a RESP client with the caller's rights | Any HTTP client on that bind |
 | Data directory | Process with `LOCK` | Other processes, operators, backups |
 | Host | Kernel, filesystem, TLS PEM files, config | Network attackers |
 | TLS terminator | Optional proxy in front of the listener | Clients that stop at the terminator |
@@ -63,6 +64,8 @@ not consume past a truncated frame.
 | Truncated or garbage frames | Incremental parse returns incomplete; consume is bounded; a framing error closes the connection | `every_truncated_*_frame_is_incomplete`, `parsers_bound_consume_on_small_garbage_frames`, `parsers_never_panic_or_consume_past_arbitrary_input` |
 | Unknown name, wrong arity, or unsupported subcommand | The frame is consumed and answered with `-ERR`. The socket stays open. `CONFIG RESETSTAT`, `CLUSTER MEET`, `SHUTDOWN`, `DEBUG`, and `MONITOR` are in this class; `CONFIG SET` of a restart-only or unknown name is refused the same way. `FLUSHDB`, `FLUSHALL`, and `SWAPDB` exist and are in the ACL `@dangerous` category. `ACL SETUSER` changes only the in-memory user list | `protocol::rejects_mutating_admin_and_cluster_verbs`, `server::rejected_admin_verbs_reply_and_keep_the_connection`, `evented::evented_rejected_admin_verbs_reply_and_keep_the_connection` |
 | A web page makes a browser send an HTTP request to the RESP port (cross-protocol scripting) | A line that starts with `POST` or `Host:` is a fatal protocol error, so the body is never read as inline commands | `evented::evented_http_request_closes_before_its_body_is_read_as_commands` |
+| A request through the HTTP gateway gets the trust of a loopback client, another user's rights, or another request's reply | Every credential is checked with `AUTH` before the body is read and has its own connections; a server without a password is never served; commands that change or hold a connection are refused; a reply is matched by order and a reply nobody waits for closes the connection | `tests/http_gateway_live.rs`, `gateway::json::tests` |
+| HTTP floods, slow or large bodies | Limits on connections, requests at once, body size, batch length and time; at most 16 logins of unknown credentials at once | `limits_refuse_a_request_before_anything_runs`, `a_lost_or_silent_server_is_reported` |
 | Binary keys and values | Values are length-prefixed bytes; they are never interpreted as paths or Lua source unless the command is `EVAL` | store binary round-trips |
 
 The library crate forbids `unsafe`. Hot-path parse borrows the connection

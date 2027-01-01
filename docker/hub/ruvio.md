@@ -21,6 +21,10 @@ redis-cli -h 127.0.0.1 -p 6379 -a change-me PING
 
 The default durability is `memory`. For a persistent deployment set `RUVIO_DURABILITY` (`snapshot`, `everysec` or `always`) and keep the `/data` volume. Settings are described at https://ruviodb.com/docs/configuration/.
 
+## Over HTTP
+
+Where only HTTP gets in (Azure App Service, for example), add `-e RUVIO_HTTP_ADDR=0.0.0.0:8080` and publish port 8080. A second process then takes commands as JSON, with the password as bearer token. It has no TLS of its own. See https://ruviodb.com/docs/http-gateway/.
+
 ## Tags
 
 `linux` and `latest` are the same image (linux/amd64 and linux/arm64). A version tag such as `0.3.0` is the same image for that release.

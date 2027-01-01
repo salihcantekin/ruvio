@@ -65,6 +65,8 @@ full-text search; those are planned work, not part of this compatibility contrac
 - Required baseline: RESP2 arrays of bulk strings for client commands.
 - Keys and values are binary-safe.
 - Pipelining is supported.
+- Commands over HTTP, as JSON, go through a separate process, `ruvio gateway`; the RESP port itself closes a
+  connection that sends an HTTP request. See [HTTP_GATEWAY.md](HTTP_GATEWAY.md).
 - Inline commands (a plain text line such as `PING` or `SET a "b c"`, quoted like Redis, up to 64 KiB) are accepted next to RESP arrays, so `telnet` and `nc` work.
 - RESP3 is negotiated per connection with `HELLO 3` and switched back with
   `HELLO 2`. The default stays RESP2, and RESP2 replies are unchanged.
