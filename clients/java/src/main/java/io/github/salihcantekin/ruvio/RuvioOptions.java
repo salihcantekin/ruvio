@@ -4,6 +4,7 @@ package io.github.salihcantekin.ruvio;
 import io.github.salihcantekin.ruvio.internal.Connection;
 
 import io.github.salihcantekin.ruvio.internal.Address;
+import io.github.salihcantekin.ruvio.internal.WsTransport;
 
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -71,13 +72,20 @@ public final class RuvioOptions {
     public final SSLContext sslContext;
     /** The name the server certificate must carry when it differs from the host, or {@code null} to use the host. */
     public final String tlsServerName;
+    /**
+     * The {@code ws://} or {@code wss://} address of the HTTP gateway, without credentials, or {@code null} (default) for a
+     * RESP connection; see {@link Builder#webSocketUrl(String)}.
+     */
+    public final String webSocketUrl;
 
     private RuvioOptions(Builder b) {
-        this.host = b.host;
-        this.port = b.port;
+        WsTransport.Url url = b.webSocket;
+        this.webSocketUrl = url == null ? null : url.toString();
+        this.host = url == null ? b.host : url.host;
+        this.port = url == null ? b.port : url.port;
         this.seeds = Collections.unmodifiableList(new ArrayList<>(b.seeds));
-        this.username = b.username;
-        this.password = b.password;
+        this.username = b.username != null || url == null ? b.username : url.username;
+        this.password = b.password != null || url == null ? b.password : url.password;
         this.database = b.database;
         this.clientName = b.clientName;
         this.durabilityReplicas = b.durabilityReplicas;
@@ -192,6 +200,7 @@ public final class RuvioOptions {
         b.sentinelMaster = sentinelMaster;
         b.sslContext = sslContext;
         b.tlsServerName = tlsServerName;
+        b.webSocket = webSocketUrl == null ? null : WsTransport.parse(webSocketUrl);
         return b;
     }
 
@@ -220,6 +229,7 @@ public final class RuvioOptions {
         private String sentinelMaster;
         private SSLContext sslContext;
         private String tlsServerName;
+        private WsTransport.Url webSocket;
 
         /**
          * Sets the server host.
@@ -508,12 +518,42 @@ public final class RuvioOptions {
         }
 
         /**
+         * Connects through the HTTP gateway over a WebSocket instead of RESP over TCP: {@code ws://host[:port][/path]}
+         * or {@code wss://...} (ports 80 and 443; the path is {@code /ws} when none is given). It replaces {@link #host}
+         * and {@link #port}. {@code user:password@} in the URL, percent-encoded, is used unless {@link #password} or
+         * {@link #credentials} set them. A password is required. {@code wss} uses the TLS settings of this builder, or the
+         * JVM's default certificates. It reaches one server: {@link #seeds}, {@link #sentinelMaster}, {@link #cluster}
+         * and a {@link #readPolicy} other than {@code PRIMARY} are refused by {@link #build()}.
+         *
+         * @param url the address, or {@code null} for a RESP connection
+         * @return this builder
+         * @throws IllegalArgumentException when the text is not a {@code ws} or {@code wss} URL, or has a fragment
+         */
+        public Builder webSocketUrl(String url) {
+            this.webSocket = url == null ? null : WsTransport.parse(url);
+            return this;
+        }
+
+        /**
          * Builds the immutable options.
          *
          * @return the options
+         * @throws IllegalArgumentException when {@link #webSocketUrl} is set and another setting does not go with it, or
+         *     there is no usable password
          */
         public RuvioOptions build() {
-            return new RuvioOptions(this);
+            RuvioOptions options = new RuvioOptions(this);
+            if (webSocket != null) {
+                if (cluster || !seeds.isEmpty() || sentinelMaster != null || readPolicy != ReadPolicy.PRIMARY) {
+                    throw new IllegalArgumentException(
+                            "a WebSocket reaches one server: cluster, seeds, sentinelMaster and readPolicy cannot be used with it");
+                }
+                if (!webSocket.secure && (sslContext != null || tlsServerName != null)) {
+                    throw new IllegalArgumentException("TLS settings need a wss:// address");
+                }
+                WsTransport.token(options.username, options.password);
+            }
+            return options;
         }
     }
 }

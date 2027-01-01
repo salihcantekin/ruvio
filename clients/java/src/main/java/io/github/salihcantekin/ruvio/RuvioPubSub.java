@@ -485,7 +485,7 @@ public final class RuvioPubSub implements AutoCloseable {
         private final RuvioPubSub owner;
 
         SubConnection(RuvioPubSub owner, String host, int port, RuvioOptions options) throws IOException {
-            super(host, port, options.connectTimeoutMillis, 1024, "ruvio-pubsub", options.sslContext, options.tlsServerName);
+            super(host, port, options, 1024, "ruvio-pubsub");
             this.owner = owner;
         }
 

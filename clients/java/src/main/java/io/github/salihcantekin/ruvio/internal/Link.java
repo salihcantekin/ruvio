@@ -299,8 +299,7 @@ public final class Link implements AutoCloseable {
     private Connection connectOne(Address a, String threadName, int db, boolean remember) {
         Connection c;
         try {
-            c = new Connection(a.host, a.port, options.connectTimeoutMillis, options.maxInFlight, threadName,
-                    options.sslContext, options.tlsServerName);
+            c = new Connection(a.host, a.port, options, options.maxInFlight, threadName);
         } catch (IOException e) {
             throw new CannotConnect("cannot connect to " + a + ": " + e.getMessage(), e);
         }
@@ -809,12 +808,14 @@ public final class Link implements AutoCloseable {
      * @param database the database to select
      */
     public static void handshake(Connection c, RuvioOptions o, int database) {
-        if (o.password == null && database == 0 && o.clientName == null && o.durabilityReplicas == 0) {
+        // A WebSocket was logged in by its upgrade request.
+        boolean auth = o.password != null && o.webSocketUrl == null;
+        if (!auth && database == 0 && o.clientName == null && o.durabilityReplicas == 0) {
             return;
         }
         Raw raw = new Raw(c);
         Request<?> last = null;
-        if (o.password != null) {
+        if (auth) {
             last = o.username != null ? raw.send(Reply.OK, "AUTH", o.username, o.password) : raw.send(Reply.OK, "AUTH", o.password);
             await(last, o.connectTimeoutMillis);
         }

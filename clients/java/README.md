@@ -379,6 +379,29 @@ RuvioOptions options = RuvioOptions.builder()
 
 `RuvioTls.context(caPem, clientCertPem, clientKeyPem)` builds the context from PEM files: `caPem` trusts only your private CA (null keeps the JVM's certificates), and the client certificate chain and an unencrypted PKCS#8 key (`BEGIN PRIVATE KEY`) answer a server that demands mutual TLS (`tls_client_auth`). Pass any `SSLContext` to `tls(SSLContext)` instead if you manage key stores yourself. `tlsServerName(name)` is the name the certificate carries when you connect by IP address. `tlsInsecure()` accepts any certificate and skips the host name check, which removes the protection against someone in the middle: use it for a throwaway test only. The handshake is part of the connect (bounded by `connectTimeoutMillis`), so a refused certificate fails the connect with a `RuvioConnectionException`. Measured: the live TLS tests (`TlsLiveTest`); the latency TLS adds: not measured.
 
+## Over HTTP (WebSocket)
+
+Where only HTTP gets through, connect to the [HTTP gateway](../../docs/HTTP_GATEWAY.md) with a `ws://` or `wss://` address. Commands, transactions, blocking commands, `SELECT` and Pub/Sub work as over TCP.
+
+```java
+RuvioOptions options = RuvioOptions.builder()
+        .webSocketUrl("wss://cache.example.com")   // path /ws; replaces host and port
+        .password("secret")
+        .build();
+
+try (RuvioClient<String, String> c = RuvioClient.connect(options)) {
+    c.set("greeting", "hello");
+}
+```
+
+Limits:
+
+* A password is required. It can also be given in the URL (`wss://user:password@host`, percent-encoded); `password(...)` and `credentials(...)` win over it. User name and password must be visible ASCII without spaces.
+* One server only: `cluster(true)`, `seeds`, `sentinelMaster` and a `readPolicy` other than `PRIMARY` are refused, and a `MOVED` reply is returned as an error.
+* Slower than TCP: every byte passes through the gateway.
+
+`wss://` uses the TLS settings below (`tls(...)`, `tlsServerName`, `tlsInsecure()`), or the JVM's default certificates without them. The connect timeout covers the TCP connect, the TLS handshake and the upgrade.
+
 ## Tests and benchmark
 
 ```
