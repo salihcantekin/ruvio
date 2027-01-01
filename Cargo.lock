@@ -1706,6 +1706,7 @@ name = "ruvio"
 version = "0.5.0"
 dependencies = [
  "ahash",
+ "aws-lc-rs",
  "base64",
  "blake3",
  "clap",

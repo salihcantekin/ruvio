@@ -30,7 +30,7 @@ mimalloc-allocator = ["dep:mimalloc"]
 # `ruvio coordinator`: automatic failover. Only that mode links the Raft library.
 coordinator = ["dep:openraft"]
 # `ruvio gateway` and `http_address`: HTTP in front of RESP, always in its own process.
-gateway = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:base64", "tokio/rt-multi-thread"]
+gateway = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:base64", "dep:aws-lc-rs", "tokio/rt-multi-thread"]
 
 [dependencies]
 ahash = "0.8"
@@ -56,9 +56,11 @@ socket2 = "0.6"
 openraft = { version = "=0.9.25", default-features = false, features = ["serde", "storage-v2"], optional = true }
 
 hyper = { version = "1", default-features = false, features = ["http1", "server"], optional = true }
-hyper-util = { version = "0.1", default-features = false, features = ["http1", "tokio", "server-graceful"], optional = true }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"], optional = true }
 http-body-util = { version = "0.1", optional = true }
 base64 = { version = "0.23", optional = true }
+# Already in the build: the crypto of rustls. The gateway needs its SHA-1 for the WebSocket handshake.
+aws-lc-rs = { version = "1", default-features = false, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -1,19 +1,26 @@
 //! The HTTP side: routes, limits and status codes.
 
-use std::{io, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::{
     Method, Request, Response, StatusCode,
     body::{Bytes, Incoming},
-    header::{ALLOW, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HeaderMap},
+    header::{
+        ALLOW, AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_TYPE, HeaderMap, HeaderValue,
+        SEC_WEBSOCKET_ACCEPT, UPGRADE,
+    },
 };
-use tokio::{sync::Semaphore, time::timeout};
+use hyper_util::rt::TokioIo;
+use tokio::{
+    sync::{Semaphore, watch},
+    time::timeout,
+};
 
 use super::{
     GatewayConfig,
     backend::{Backend, Failure},
-    json,
+    json, websocket,
 };
 use crate::protocol::ProtocolLimits;
 
@@ -30,6 +37,8 @@ pub(super) struct Gateway {
     backend: Backend,
     requests: Semaphore,
     health: Semaphore,
+    websockets: Arc<Semaphore>,
+    stop_websockets: watch::Receiver<bool>,
     limits: ProtocolLimits,
     max_body_bytes: usize,
     max_batch: usize,
@@ -37,7 +46,10 @@ pub(super) struct Gateway {
 }
 
 impl Gateway {
-    pub(super) fn new(config: &GatewayConfig) -> io::Result<Self> {
+    pub(super) fn new(
+        config: &GatewayConfig,
+        stop_websockets: watch::Receiver<bool>,
+    ) -> io::Result<Self> {
         // The body limit is the bound here; the server applies its own limits again.
         let bytes = config.max_body_bytes.saturating_mul(2);
 
@@ -45,6 +57,8 @@ impl Gateway {
             backend: Backend::new(config)?,
             requests: Semaphore::new(config.max_requests),
             health: Semaphore::new(1),
+            websockets: Arc::new(Semaphore::new(config.max_websockets)),
+            stop_websockets,
             limits: ProtocolLimits {
                 max_arguments: config.max_body_bytes,
                 max_key_bytes: bytes,
@@ -60,6 +74,7 @@ impl Gateway {
 
     pub(super) async fn handle(&self, request: Request<Incoming>) -> Reply {
         let shape = match request.uri().path() {
+            "/ws" => return self.websocket(request).await,
             "/health" => return self.health(request.method()).await,
             "/" => Shape::Single,
             "/pipeline" => Shape::Pipeline,
@@ -75,10 +90,7 @@ impl Gateway {
             return not_allowed("POST");
         }
         let Some(token) = bearer(request.headers()).map(str::to_owned) else {
-            return failure(
-                StatusCode::UNAUTHORIZED,
-                "NOAUTH send the password as `Authorization: Bearer <password>` or `<user>:<password>`",
-            );
+            return no_token();
         };
         let Ok(_permit) = self.requests.try_acquire() else {
             return failure(
@@ -90,14 +102,7 @@ impl Gateway {
         // Logged in before the body is read: a stranger's body costs nothing.
         let connection = match self.backend.connection(&token).await {
             Ok(connection) => connection,
-            Err(Failure::Denied(message)) => return failure(StatusCode::UNAUTHORIZED, &message),
-            Err(Failure::Unreachable(error)) => {
-                tracing::debug!(%error, "backend unreachable");
-                return failure(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "ERR the server cannot be reached",
-                );
-            }
+            Err(failure) => return refused(failure),
         };
         let base64 = request
             .headers()
@@ -175,6 +180,62 @@ impl Gateway {
         Ok((frames, commands.len()))
     }
 
+    /// Turns the connection into a RESP connection to the server, logged in with the token.
+    async fn websocket(&self, mut request: Request<Incoming>) -> Reply {
+        if request.method() != Method::GET {
+            return not_allowed("GET");
+        }
+        let Some(accept) = websocket::accept(request.headers()) else {
+            let mut reply = failure(
+                StatusCode::UPGRADE_REQUIRED,
+                "ERR this path takes a WebSocket of version 13",
+            );
+
+            reply
+                .headers_mut()
+                .insert(UPGRADE, HeaderValue::from_static("websocket"));
+            return reply;
+        };
+        let Some(token) = bearer(request.headers()).map(str::to_owned) else {
+            return no_token();
+        };
+        let Ok(permit) = Arc::clone(&self.websockets).try_acquire_owned() else {
+            return failure(StatusCode::SERVICE_UNAVAILABLE, "ERR too many WebSockets");
+        };
+        // Nothing of a stranger reaches the server: it sees only connections that logged in.
+        let server = match self.backend.dedicated(&token).await {
+            Ok(server) => server,
+            Err(failure) => return refused(failure),
+        };
+        let upgrade = hyper::upgrade::on(&mut request);
+        let stop = self.stop_websockets.clone();
+
+        tokio::spawn(async move {
+            let _permit = permit;
+
+            if let Ok(client) = upgrade.await {
+                websocket::relay(TokioIo::new(client), server, stop, websocket::PING_INTERVAL)
+                    .await;
+            }
+        });
+
+        Response::builder()
+            .status(StatusCode::SWITCHING_PROTOCOLS)
+            .header(CONNECTION, "Upgrade")
+            .header(UPGRADE, "websocket")
+            .header(SEC_WEBSOCKET_ACCEPT, accept)
+            .body(Full::default())
+            .expect("valid headers")
+    }
+
+    /// Returns once no WebSocket is open; none can open after it.
+    pub(super) async fn websockets_closed(&self, limit: usize) {
+        let _ = self
+            .websockets
+            .acquire_many(u32::try_from(limit).unwrap_or(u32::MAX))
+            .await;
+    }
+
     async fn health(&self, method: &Method) -> Reply {
         if !matches!(*method, Method::GET | Method::HEAD) {
             return not_allowed("GET, HEAD");
@@ -247,6 +308,26 @@ fn write_replies(body: &mut Vec<u8>, mut frames: &[u8], count: usize, base64: bo
     body.push(b']');
 }
 
+fn no_token() -> Reply {
+    failure(
+        StatusCode::UNAUTHORIZED,
+        "NOAUTH send the password as `Authorization: Bearer <password>` or `<user>:<password>`",
+    )
+}
+
+fn refused(reason: Failure) -> Reply {
+    match reason {
+        Failure::Denied(message) => failure(StatusCode::UNAUTHORIZED, &message),
+        Failure::Unreachable(error) => {
+            tracing::debug!(%error, "backend unreachable");
+            failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "ERR the server cannot be reached",
+            )
+        }
+    }
+}
+
 fn failure(status: StatusCode, message: &str) -> Reply {
     let mut body = Vec::new();
 
@@ -259,7 +340,7 @@ fn not_allowed(methods: &'static str) -> Reply {
 
     reply
         .headers_mut()
-        .insert(ALLOW, hyper::header::HeaderValue::from_static(methods));
+        .insert(ALLOW, HeaderValue::from_static(methods));
     reply
 }
 

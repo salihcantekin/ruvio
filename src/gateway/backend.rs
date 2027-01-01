@@ -38,9 +38,9 @@ pub(super) enum Failure {
     Unreachable(io::Error),
 }
 
-trait Socket: AsyncRead + AsyncWrite + Send + Unpin {}
+pub(super) trait Socket: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Socket for T {}
-type BoxedSocket = Box<dyn Socket>;
+pub(super) type BoxedSocket = Box<dyn Socket>;
 
 struct Job {
     frames: Vec<u8>,
@@ -197,11 +197,22 @@ impl Backend {
     }
 
     async fn open(&self, token: &str) -> Result<Connection, Failure> {
+        self.logged_in(token).await.map(start)
+    }
+
+    /// A connection of its own for one WebSocket.
+    pub(super) async fn dedicated(&self, token: &str) -> Result<BoxedSocket, Failure> {
+        let _permit = self.new_logins.acquire().await.expect("never closed");
+
+        self.logged_in(token).await
+    }
+
+    async fn logged_in(&self, token: &str) -> Result<BoxedSocket, Failure> {
         let login = async {
             let mut socket = self.dial().await.map_err(Failure::Unreachable)?;
 
             log_in(&mut socket, token).await?;
-            Ok(start(socket))
+            Ok(socket)
         };
 
         tokio::time::timeout(OPEN_TIMEOUT, login)
