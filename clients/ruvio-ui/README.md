@@ -64,6 +64,12 @@ host and port are remembered locally for the next sign-in. Sign out explicitly
 to release the session. Sessions expire after 30 minutes without API activity,
 or when the operator process restarts.
 
+Where only HTTP reaches the server (Azure App Service, for example), enter the address of its
+[HTTP gateway](https://github.com/salihcantekin/ruvio/blob/main/docs/HTTP_GATEWAY.md) as the host,
+such as `wss://ruvio.example.com`. A password is then required, and the UI shows the one node
+behind the gateway; see
+[UI connections](https://github.com/salihcantekin/ruvio/blob/main/docs/UI_CONNECTIONS.md#through-the-http-gateway).
+
 Read-only commands reconnect and retry once after a dropped RESP connection.
 The browser also retries failed HTTP transports and HTTP 502/503/504 responses
 up to twice for read-only requests. Mutations and subscription message polls
@@ -233,10 +239,10 @@ not used to publish them while this repository is private.
 | Variable | Default | Role |
 | --- | --- | --- |
 | `RUVIO_UI_ADDR` | `127.0.0.1:8080` | HTTP bind |
-| `RUVIO_UI_TARGET_HOST` | `127.0.0.1` | Ruvio server host, the host in `RUVIO_ADDR` |
-| `RUVIO_UI_TARGET_PORT` | `6379` | Ruvio server port, the port in `RUVIO_ADDR` |
+| `RUVIO_UI_TARGET_HOST` | `127.0.0.1` | Ruvio server host, the host in `RUVIO_ADDR`, or the `ws://` or `wss://` address of its HTTP gateway |
+| `RUVIO_UI_TARGET_PORT` | `6379` | Ruvio server port, the port in `RUVIO_ADDR`; not used with a gateway address |
 | `RUVIO_UI_TARGET_PASSWORD` | empty | Password used when the sign-in form leaves it empty for `RUVIO_UI_TARGET_HOST` and `RUVIO_UI_TARGET_PORT`; the browser never receives it |
-| `RUVIO_UI_TLS` | off | `true` connects to Ruvio over TLS (every connection the UI opens, including to other shards); the certificate chain and host name are checked |
+| `RUVIO_UI_TLS` | off | `true` connects to Ruvio over TLS (every connection the UI opens, including to other shards); a `wss://` address does so by itself; the certificate chain and host name are checked |
 | `RUVIO_UI_TLS_CA` | empty | PEM file of the CA to trust; when empty the public web roots are used |
 | `RUVIO_UI_TLS_CLIENT_CERT`, `RUVIO_UI_TLS_CLIENT_KEY` | empty | PEM files for a server that demands a client certificate (`tls_client_auth`) |
 | `RUVIO_UI_TLS_SERVER_NAME` | empty | The name the certificate carries, when it differs from the host you sign in to |

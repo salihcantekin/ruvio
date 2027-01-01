@@ -4,6 +4,8 @@ Notable changes to `ruvio-ui`, the web console (Docker image and host binaries).
 
 ## Unreleased
 
+- Connect through the server's [HTTP gateway](https://github.com/salihcantekin/ruvio/blob/main/docs/HTTP_GATEWAY.md): enter its `ws://` or `wss://` address as the host, or set it in `RUVIO_UI_TARGET_HOST`; the port is then not used and a password is needed. For a server where only HTTP gets in, such as Azure App Service. `wss://` checks the certificate and takes the `RUVIO_UI_TLS_*` settings without `RUVIO_UI_TLS`. A gateway reaches one node: with more shards or replicas the UI shows that node only and says so. Checked against a real server and gateway with one and two shards, over `ws://` and `wss://`; on a real App Service: not checked.
+
 ## 0.2.1 - 2026-11-29
 
 - The console's session id no longer falls back to `Math.random()`: where the browser has neither `crypto.randomUUID` nor `crypto.getRandomValues`, loading the console now fails with an error instead of using a guessable id (every current browser has `getRandomValues`, also on plain HTTP). Verified: the console's unit tests (`npm test` in `clients/ruvio-ui/web`).

@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Member {
+    /// What the node answers to `CLUSTER MYID`.
+    pub id: String,
     pub host: String,
     pub port: u16,
     pub primary: bool,
@@ -82,6 +84,7 @@ fn member_of(node: &RespValue) -> Option<Member> {
     let RespValue::Array(fields) = node else {
         return None;
     };
+    let mut id = None;
     let mut host = None;
     let mut endpoint = None;
     let mut port = None;
@@ -92,6 +95,7 @@ fn member_of(node: &RespValue) -> Option<Member> {
         let [name, value] = pair else { break };
 
         match text_of(name).as_deref() {
+            Some("id") => id = text_of(value),
             Some("ip") => host = text_of(value),
             Some("endpoint") => endpoint = text_of(value),
             Some("port") => port = integer_of(value).and_then(|port| u16::try_from(port).ok()),
@@ -102,6 +106,7 @@ fn member_of(node: &RespValue) -> Option<Member> {
     }
 
     Some(Member {
+        id: id.unwrap_or_default(),
         host: endpoint.filter(|name| !name.is_empty()).or(host)?,
         port: port?,
         primary,
@@ -184,6 +189,31 @@ pub fn sort_by_slots(shards: &mut [Shard]) {
             .min()
             .unwrap_or(u16::MAX)
     });
+}
+
+/// What a connection through an HTTP gateway can show: the shard of the one node behind it,
+/// named by the gateway's address, and how many other nodes the cluster has. The addresses in
+/// the map are of no use here, because only HTTP gets through.
+pub fn behind_gateway(shards: &[Shard], id: &str, address: &str) -> Option<(Shard, usize)> {
+    let own = shards
+        .iter()
+        .find(|shard| shard.members.iter().any(|member| member.id == id))?;
+    let nodes: usize = shards.iter().map(|shard| shard.members.len()).sum();
+    let node = Member {
+        id: id.to_owned(),
+        host: address.to_owned(),
+        port: 0,
+        primary: true,
+        offset: 0,
+    };
+
+    Some((
+        Shard {
+            ranges: own.ranges.clone(),
+            members: vec![node],
+        },
+        nodes - 1,
+    ))
 }
 
 /// The shards as the browser reads them: the primary's address, every range, the slot count
@@ -272,11 +302,37 @@ mod tests {
 
     fn member(host: &str, port: u16, primary: bool, offset: u64) -> Member {
         Member {
+            id: "abc".into(),
             host: host.into(),
             port,
             primary,
             offset,
         }
+    }
+
+    #[test]
+    fn a_gateway_shows_the_shard_of_its_node_and_counts_the_rest() {
+        let with_id = |id: &str, port| Member {
+            id: id.into(),
+            ..member("127.0.0.1", port, true, 0)
+        };
+        let shards = [
+            Shard {
+                ranges: vec![(0, 8191)],
+                members: vec![with_id("one", 6379), with_id("copy", 6390)],
+            },
+            Shard {
+                ranges: vec![(8192, 16383)],
+                members: vec![with_id("two", 6380)],
+            },
+        ];
+        let (shard, others) = behind_gateway(&shards, "two", "wss://ruvio.example.com").unwrap();
+
+        assert_eq!(shard.ranges, vec![(8192, 16383)]);
+        assert_eq!(shard.members.len(), 1);
+        assert_eq!(shard.members[0].host, "wss://ruvio.example.com");
+        assert_eq!(others, 2);
+        assert!(behind_gateway(&shards, "gone", "wss://ruvio.example.com").is_none());
     }
 
     #[test]
