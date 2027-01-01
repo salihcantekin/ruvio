@@ -633,6 +633,21 @@ fn evented_oversized_and_truncated_frames_do_not_poison_reconnects() {
     join_within(server, PATIENCE).unwrap();
 }
 
+/// A web page can make a browser send a POST to this port; its body must not run as commands.
+#[test]
+fn evented_http_request_closes_before_its_body_is_read_as_commands() {
+    let (address, stop, server) = serve_with(|_| {});
+
+    for head in ["POST / HTTP/1.1", "PUT / HTTP/1.1", "GET / HTTP/1.1"] {
+        let sent = format!("{head}\r\nHost: 127.0.0.1\r\n\r\nSET from_http 1\r\n");
+        let reply = request(address, sent.as_bytes());
+        assert!(reply.ends_with(b"-ERR protocol error\r\n"), "{head}");
+    }
+    assert_eq!(request(address, b"EXISTS from_http\r\n"), b":0\r\n");
+    stop.request();
+    join_within(server, PATIENCE).unwrap();
+}
+
 #[test]
 fn evented_unknown_command_replies_and_keeps_the_connection() {
     let (address, stop, server) = serve_with(|_| {});

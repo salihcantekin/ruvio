@@ -4,6 +4,8 @@ Notable changes to the Ruvio server (`ruvio`, `ruvio-ctl`, the Docker image and 
 
 ## Unreleased
 
+- Security: a connection that sends an HTTP request to the RESP port is closed at the `POST` or `Host:` line with a protocol error, as Redis does. Before, the request's body was read as inline commands, so a web page open in a browser on the same machine could run commands on a server without a password. Set a password if you cannot upgrade. Verified: a server test, and a page in Chromium that could write a key before and cannot now.
+
 - Server: a start (and `--check-config`) logs a warning when the data directory is on NFS or SMB, which are not supported for durable data: after a storage outage a second server can open the same directory and acknowledged writes can be lost. The server still starts. Linux, and network paths on Windows; not macOS. Verified: on real NFS 4.1, SMB 3.1.1, iSCSI and local ext4 mounts in virtual machines (Linux 6.8), through a bind mount and a path with a space; Windows only type-checked, not run.
 
 - Documentation: the testing page gives the cause found later for the service stops of the second 23-hour Azure soak (Ubuntu's automatic package update) and for its unknown operations, and the client behaviour page says from which version each client has the outage fallback.
