@@ -279,63 +279,100 @@ impl Group {
     }
 }
 
-/// One command on a fresh connection, its reply as text: simple strings, errors and bulk
-/// strings as they are, an array as its items joined by spaces; `None` when nothing answers.
-fn call(address: &str, args: &[&str]) -> Option<String> {
-    let mut stream =
-        std::net::TcpStream::connect_timeout(&address.parse().ok()?, Duration::from_millis(300))
-            .ok()?;
+/// A new connection, `None` when the address takes none. What the system says is printed when
+/// it is not a refusal or a time out: a machine out of ports looks like a server that is down.
+fn open(address: &str) -> Option<BufReader<std::net::TcpStream>> {
+    use std::io::ErrorKind::{ConnectionRefused, TimedOut};
+
+    let connected =
+        std::net::TcpStream::connect_timeout(&address.parse().ok()?, Duration::from_millis(300));
+
+    if let Err(error) = &connected
+        && !matches!(error.kind(), ConnectionRefused | TimedOut)
+    {
+        eprintln!("connecting to {address}: {error}");
+    }
+    let stream = connected.ok()?;
+
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    Some(BufReader::new(stream))
+}
+
+thread_local! {
+    /// Open connections by address and whether they sent the secret. The tests ask thousands
+    /// of questions, and a closed connection keeps its port for up to two minutes: with one
+    /// connection each they used up the about 16,000 ports of Windows.
+    static CONNECTIONS: std::cell::RefCell<
+        std::collections::HashMap<(String, bool), BufReader<std::net::TcpStream>>,
+    > = std::cell::RefCell::default();
+}
+
+/// The kept connection to `address`, unless the other side closed it meanwhile.
+fn kept(key: &(String, bool)) -> Option<BufReader<std::net::TcpStream>> {
+    let reader = CONNECTIONS.with_borrow_mut(|connections| connections.remove(key))?;
+    let stream = reader.get_ref();
+
+    stream.set_nonblocking(true).ok()?;
+    let open = matches!(
+        stream.peek(&mut [0]),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+    );
+
+    stream.set_nonblocking(false).ok()?;
+    open.then_some(reader)
+}
+
+fn write_command(stream: &mut impl Write, args: &[&str]) -> Option<()> {
     let mut frame = format!("*{}\r\n", args.len());
 
     for arg in args {
         frame.push_str(&format!("${}\r\n{arg}\r\n", arg.len()));
     }
-    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-    stream.write_all(frame.as_bytes()).ok()?;
-    read_reply(&mut BufReader::new(stream))
+    stream.write_all(frame.as_bytes()).ok()
+}
+
+/// One command, its reply as text: simple strings, errors and bulk strings as they are, an
+/// array as its items joined by spaces; `None` when nothing answers.
+fn call(address: &str, args: &[&str]) -> Option<String> {
+    ask(address, args, false)
+}
+
+fn ask(address: &str, args: &[&str], with_secret: bool) -> Option<String> {
+    let key = (address.to_owned(), with_secret);
+    let mut reader = match kept(&key) {
+        Some(reader) => reader,
+        None => {
+            let mut reader = open(address)?;
+
+            if with_secret {
+                write_command(reader.get_mut(), &["AUTH", SECRET])?;
+                (read_reply(&mut reader)? == "OK").then_some(())?;
+            }
+            reader
+        }
+    };
+
+    write_command(reader.get_mut(), args)?;
+    let reply = read_reply(&mut reader)?;
+
+    CONNECTIONS.with_borrow_mut(|connections| connections.insert(key, reader));
+    Some(reply)
 }
 
 /// `READONLY`, then `GET key`, on one connection: a replica of a multi-node cluster answers
 /// a read from a connection without `READONLY` with `MOVED` to its primary.
 fn read_replica(address: &str, key: &str) -> Option<String> {
-    let mut stream =
-        std::net::TcpStream::connect_timeout(&address.parse().ok()?, Duration::from_millis(300))
-            .ok()?;
-    let frame = format!(
-        "*1\r\n$8\r\nREADONLY\r\n*2\r\n$3\r\nGET\r\n${}\r\n{key}\r\n",
-        key.len()
-    );
+    let mut reader = open(address)?;
 
-    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-    stream.write_all(frame.as_bytes()).ok()?;
-    let mut reader = BufReader::new(stream);
-
+    write_command(reader.get_mut(), &["READONLY"])?;
+    write_command(reader.get_mut(), &["GET", key])?;
     (read_reply(&mut reader)? == "OK").then_some(())?;
     read_reply(&mut reader)
 }
 
-/// `AUTH` with the coordinators' secret, then `args`, on one connection.
+/// [`call`] on a connection that sent the coordinators' secret.
 fn call_with_secret(address: &str, args: &[&str]) -> Option<String> {
-    let mut stream =
-        std::net::TcpStream::connect_timeout(&address.parse().ok()?, Duration::from_millis(300))
-            .ok()?;
-    let frame = |args: &[&str]| {
-        let mut frame = format!("*{}\r\n", args.len());
-
-        for arg in args {
-            frame.push_str(&format!("${}\r\n{arg}\r\n", arg.len()));
-        }
-        frame
-    };
-
-    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-    stream
-        .write_all((frame(&["AUTH", SECRET]) + &frame(args)).as_bytes())
-        .ok()?;
-    let mut reader = BufReader::new(stream);
-
-    (read_reply(&mut reader)? == "OK").then_some(())?;
-    read_reply(&mut reader)
+    ask(address, args, true)
 }
 
 fn read_reply(reader: &mut impl BufRead) -> Option<String> {
