@@ -48,11 +48,23 @@ jobs:
         if: runner.os == 'Linux'
       - run: cargo clippy --all-targets --all-features -- -D warnings
         if: runner.os == 'Linux'
+      # Windows gives outgoing connections 16,384 ports and holds each for two minutes after the
+      # close; the tests open more than that. From 32768 up, as on Linux: the ports the tests
+      # reserve are below (src/test_ports.rs).
+      - name: Use the port range of Linux
+        if: runner.os == 'Windows'
+        run: netsh int ipv4 set dynamicport tcp start=32768 num=32768
       # Each test in its own process with a time limit (.config/nextest.toml), so a hang
       # fails with the test's name, and every failing test is listed, not only the first binary's.
       - name: Tests
         run: cargo nextest run --locked --profile ci --lib --bins --tests
         timeout-minutes: 25
+      - name: Ports still held
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          netsh int ipv4 show dynamicport tcp
+          Get-NetTCPConnection | Group-Object State -NoElement | Sort-Object Count -Descending | Format-Table -AutoSize
       - run: cargo run --example 04_store_smoke
 
   supply-chain:
