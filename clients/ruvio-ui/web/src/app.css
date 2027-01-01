@@ -79,6 +79,7 @@ a, .success-note { color: var(--accent-text); }
 .gate-form h2 { font-size: 1.5rem; }
 .gate-form .primary { display: flex; justify-content: space-between; }
 .host-fields { display: grid; grid-template-columns: 1fr 7rem; gap: .75rem; }
+.host-fields.gateway { grid-template-columns: 1fr; }
 .gate-foot { grid-column: 1 / -1; font-size: .8rem; color: var(--muted); }
 
 .shell { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }

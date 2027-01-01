@@ -10,7 +10,7 @@
     }
   }
   import { api, textOf } from "./api.js";
-  import { execute, nodeId, scanOwners, scanSelected, setDatabase, onDatabase, currentDatabase } from "./operator.js";
+  import { execute, isGateway, nodeId, scanOwners, scanSelected, setDatabase, onDatabase, currentDatabase } from "./operator.js";
   import { preference, savePreference } from "./preferences.js";
   import { summarize } from "./value.js";
   import Overview from "./Overview.svelte";
@@ -40,6 +40,7 @@
   const logLimit = 100;
   let host = $state("127.0.0.1");
   let port = $state(6379);
+  let gateway = $derived(isGateway(host));
   let username = $state("");
   let password = $state("");
   let connected = $state(false);
@@ -158,7 +159,7 @@
         if (!active) return;
         if (session.connected) {
           host = session.host;
-          port = session.port;
+          port = session.port || port;
           username = session.username;
           if (session.database != null) {
             setDatabase(session.database);
@@ -172,7 +173,7 @@
           // Host/port set through RUVIO_UI_TARGET_* win over the remembered connection.
           const remembered = defaults.pinned ? {} : last;
           host = remembered.host ?? defaults.host ?? host;
-          port = remembered.port ?? defaults.port ?? port;
+          port = (remembered.port ?? defaults.port) || port;
           password = defaults.password ?? password;
         }
       } catch (error) {
@@ -197,8 +198,10 @@
     busyGate = true;
     gateError = "";
     try {
-      await api("/api/connect", { host, port: Number(port), username, password });
-      savePreference("connection", { host, port: Number(port) });
+      host = host.trim();
+      const target = { host, port: gateway ? 0 : Number(port) };
+      await api("/api/connect", { ...target, username, password });
+      savePreference("connection", target);
       password = "";
       connected = true;
       section = "overview";
@@ -210,7 +213,7 @@
       failovers = [];
       sessionError = "";
       setDatabase(0);
-      note("CONNECT", `${username || "default"} @ ${host}:${port}`);
+      note("CONNECT", `${username || "default"} @ ${nodeId({ host, port })}`);
       await loadShards();
     } catch (error) {
       gateError = error.message;
@@ -346,13 +349,14 @@
     <form class="panel gate-form" onsubmit={connect}>
       <div><p class="eyebrow">CONNECT TO RUVIO</p><h2>Sign in to your server</h2></div>
       <p class="muted">Use your server ACL credentials. There is no separate operator account.</p>
-      <div class="host-fields">
+      <div class="host-fields" class:gateway>
         <label>Host<input bind:value={host} required autocomplete="off" spellcheck="false" placeholder="127.0.0.1" /></label>
-        <label>Port<input bind:value={port} type="number" min="1" max="65535" required /></label>
+        {#if !gateway}<label>Port<input bind:value={port} type="number" min="1" max="65535" required /></label>{/if}
       </div>
+      <p class="hint">{gateway ? "HTTP gateway address (ws:// or wss://). It reaches one server and needs a password." : "Behind HTTP only? Enter the gateway address as the host, for example wss://ruvio.example.com."}</p>
       <label>User <span class="optional">optional</span><input bind:value={username} placeholder="default" autocomplete="username" /></label>
-      <label>Password <span class="optional">optional</span><input bind:value={password} type="password" autocomplete="current-password" /></label>
-      <p class="hint">Both empty: connect as default without AUTH. Password only: AUTH password. User and password: AUTH user password.</p>
+      <label>Password <span class="optional">{gateway ? "needed for a gateway" : "optional"}</span><input bind:value={password} type="password" autocomplete="current-password" /></label>
+      {#if !gateway}<p class="hint">Both empty: connect as default without AUTH. Password only: AUTH password. User and password: AUTH user password.</p>{/if}
       {#if gateError}<div class="error-box" role="alert">{gateError}</div>{/if}
       <button class="primary" disabled={busyGate}>{busyGate ? "Connecting..." : "Open operator panel"} <span aria-hidden="true">&rarr;</span></button>
     </form>
@@ -362,7 +366,7 @@
   <div class="shell">
     <header class="top">
       <div class="mark"><img class="logo" src="/mark.png" alt="" /> ruvio <span class="product-label">OPERATOR</span></div>
-      <div class="who"><span class="status-dot"></span><span>{host}:{port}</span><span class="badge">{username || "default"}</span></div>
+      <div class="who"><span class="status-dot"></span><span>{nodeId({ host, port })}</span><span class="badge">{username || "default"}</span></div>
       {#if topologyError || topologyNotice}
         <details class="scope-dropdown notice-dropdown" class:alert={topologyError}>
           <summary><Icon name="info" /> {topologyError ? "Problem" : "Notice"}</summary>
@@ -443,11 +447,11 @@
           {/if}
           <div hidden={section !== "console"}>
             <header class="page-head"><div><p class="eyebrow">RUN COMMANDS</p><h1>Console</h1><p>Type server commands and read the replies.</p></div></header>
-            <Console {run} {scopeLabel} endpoint={shard ? nodeId(shard) : `${host}:${port}`} />
+            <Console {run} {scopeLabel} endpoint={shard ? nodeId(shard) : nodeId({ host, port })} />
           </div>
           {#key scope}
             <div hidden={section !== "pubsub"}>
-              <PubSub target={shard ? { host: shard.host, port: shard.port } : null} {note} endpoint={shard ? nodeId(shard) : `${host}:${port}`} bind:busy={pubBusy} bind:database={pubsubDatabase} />
+              <PubSub target={shard ? { host: shard.host, port: shard.port } : null} {note} endpoint={shard ? nodeId(shard) : nodeId({ host, port })} bind:busy={pubBusy} bind:database={pubsubDatabase} />
             </div>
           {/key}
         </div>

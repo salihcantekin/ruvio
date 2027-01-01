@@ -11,6 +11,7 @@ people actually use.
 | UI in Docker, Ruvio as a binary on the same machine | `host.docker.internal` |
 | UI and Ruvio in one Docker Compose file | the Ruvio service name, for example `ruvio` |
 | Ruvio on another machine | that machine's name or IP |
+| Ruvio where only HTTP gets in (Azure App Service) | the gateway's address, for example `wss://my-ruvio.azurewebsites.net` |
 
 ## Ruvio's own address
 
@@ -61,6 +62,10 @@ them out and type the host, port and password on the sign-in screen. When
 address the browser remembers from an earlier sign-in. If the form still shows
 an old host, update the UI image.
 
+If you do not need a container, the UI is also released as a plain binary for
+Windows, macOS and Linux. It runs on the same machine as Ruvio and connects to
+`127.0.0.1`, with no Docker networking involved.
+
 ## Ruvio with TLS
 
 When the server has `tls_cert` and `tls_key` set, its client port speaks TLS only, and the UI must be told so, because the UI connects with plain TCP by default:
@@ -76,9 +81,21 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 
 The UI checks the certificate chain and that the certificate names the host you sign in to. `RUVIO_UI_TLS_CA` is the PEM file of the CA that signed the server certificate (leave it out for a certificate from a public CA). If the server demands client certificates, add `RUVIO_UI_TLS_CLIENT_CERT` and `RUVIO_UI_TLS_CLIENT_KEY`. When the certificate is issued for a DNS name but you sign in by IP address, set `RUVIO_UI_TLS_SERVER_NAME` to that name. `RUVIO_UI_TLS_INSECURE=true` skips the check and removes the protection TLS gives against someone in the middle; use it only for a throwaway test. The setting applies to every connection the UI opens, so all shards and nodes it reaches must use TLS.
 
-If you do not need a container, the UI is also released as a plain binary for
-Windows, macOS and Linux. It runs on the same machine as Ruvio and connects to
-`127.0.0.1`, with no Docker networking involved.
+## Through the HTTP gateway
+
+When only HTTP reaches the server, start its [HTTP gateway](HTTP_GATEWAY.md) and give the UI the gateway's address as the host. The port field disappears, because the address has its own (80 for `ws://`, 443 for `wss://`), and an empty path means `/ws`:
+
+```text
+docker run --rm -p 127.0.0.1:8080:8080 \
+  -e RUVIO_UI_TARGET_HOST=wss://my-ruvio.azurewebsites.net \
+  salihcantekin/ruvio-ui:linux
+```
+
+- **A password is needed**; the gateway serves no server without one. `RUVIO_UI_TARGET_PASSWORD` works as it does for a host and port.
+- **Use `wss://` outside your own machine.** The password is in the request that opens the connection. The certificate is checked; the `RUVIO_UI_TLS_*` settings (a private CA, a client certificate) apply without `RUVIO_UI_TLS`. With `RUVIO_UI_TLS=true` a `ws://` address is refused.
+- **The UI shows one node**, the one behind the gateway. When the server has more shards or replicas, Overview, Data scans and Pub/Sub cover that node only, and the **Notice** button in the header says how many are left out.
+
+The UI process opens this connection, not your browser.
 
 ## More than one shard
 
@@ -119,6 +136,8 @@ Two shards in one server, UI in Docker, Windows:
 | --- | --- | --- |
 | `Connection refused` for every shard, sign-in worked | The server names its shards `127.0.0.1` and the UI is not on that machine | Set `RUVIO_ADVERTISE_HOST`; update the UI to a release with the loopback fallback |
 | `Connection refused` at sign-in | Ruvio binds only `127.0.0.1`, or the firewall blocks the port | Bind `0.0.0.0`, allow the port |
+| `a WebSocket connection needs a password` | A gateway address without a password | Enter the password |
+| `WebSocket URL: the scheme must be ws or wss` | An `https://` address | Write it as `wss://` |
 | `NOAUTH` or `DENIED Ruvio is running in protected mode` | Non-loopback client without a password | Set `requirepass` and give the UI the password |
 | Only one shard appears, notice says cluster mode is disabled | The server is older than 0.3.3, or runs one shard | Run Ruvio 0.3.3 or newer with `--shards 2` |
 | A shard shows `Up` but empty metrics | Another program owns that port, for example a Redis on `6380` | Free the port or move the other program |

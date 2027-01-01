@@ -88,7 +88,11 @@ fn expire_sessions() {
 
 #[derive(Deserialize)]
 struct ConnectBody {
+    /// A host name or address, or the `ws://` or `wss://` address of an HTTP gateway, which
+    /// then stands for the node everywhere a host does.
     host: String,
+    /// Not used with a gateway address.
+    #[serde(default)]
     port: u16,
     #[serde(default)]
     username: String,
@@ -403,31 +407,20 @@ fn connect(stream: &mut TcpStream, body: &[u8], session_id: &str) -> std::io::Re
         parsed.password = password;
     }
 
-    let mut options = ClientOptions::default();
-
-    options.host = parsed.host.clone();
-    options.port = parsed.port;
-    options.database = parsed.database;
-    options.username = if parsed.username.is_empty() {
-        None
-    } else {
-        Some(parsed.username.clone())
-    };
-
-    options.password = if parsed.password.is_empty() {
-        None
-    } else {
-        Some(parsed.password.clone())
-    };
-    options.max_reconnect_attempts = 2;
-    options.reconnect_base_delay = Duration::from_millis(50);
-
-    match target_tls() {
-        Ok(tls) => options.tls = tls,
+    let mut options = match target_options(
+        &parsed.host,
+        parsed.port,
+        &parsed.username,
+        &parsed.password,
+    ) {
+        Ok(options) => options,
         Err(error) => {
             return write_json(stream, 200, json!({"ok": false, "error": error}));
         }
-    }
+    };
+
+    options.database = parsed.database;
+    options.max_reconnect_attempts = 2;
 
     let mut direct_options = options.clone();
 
@@ -600,34 +593,18 @@ fn pubsub_listen(
         if !session.listener.load(Ordering::Relaxed) {
             session.listener.store(true, Ordering::Relaxed);
 
-            let mut options = ClientOptions::default();
+            let mut options =
+                match target_options(&host, port, &session.username, &session.password) {
+                    Ok(options) => options,
+                    Err(error) => {
+                        drop(guard);
 
-            options.host = host;
-            options.port = port;
+                        return write_json(stream, 200, json!({"ok": false, "error": error}));
+                    }
+                };
+
             options.discover_cluster = false;
             options.max_reconnect_attempts = 2;
-            options.reconnect_base_delay = Duration::from_millis(50);
-
-            match target_tls() {
-                Ok(tls) => options.tls = tls,
-                Err(error) => {
-                    drop(guard);
-
-                    return write_json(stream, 200, json!({"ok": false, "error": error}));
-                }
-            }
-
-            options.username = if session.username.is_empty() {
-                None
-            } else {
-                Some(session.username.clone())
-            };
-
-            options.password = if session.password.is_empty() {
-                None
-            } else {
-                Some(session.password.clone())
-            };
 
             let requests = Arc::clone(&session.requests);
             let mailbox = Arc::clone(&session.mailbox);
@@ -881,7 +858,9 @@ fn retryable_read(args: &[&str]) -> bool {
             .first()
             .is_some_and(|command| command.eq_ignore_ascii_case("CLUSTER"))
             && args.get(1).is_some_and(|sub| {
-                sub.eq_ignore_ascii_case("SLOTS") || sub.eq_ignore_ascii_case("SHARDS")
+                ["SLOTS", "SHARDS", "MYID"]
+                    .iter()
+                    .any(|name| sub.eq_ignore_ascii_case(name))
             }))
 }
 
@@ -930,17 +909,11 @@ fn node_handle(session: &Shared<Session>, node: &NodeTarget) -> Result<Shared<Cl
 
         (session.username.clone(), session.password.clone())
     };
-    let mut options = ClientOptions::default();
+    let mut options = target_options(&node.host, node.port, &username, &password)?;
 
-    options.host = node.host.clone();
-    options.port = node.port;
     options.discover_cluster = false;
-    options.tls = target_tls()?;
     options.connect_timeout = NODE_CONNECT_TIMEOUT;
     options.max_reconnect_attempts = 1;
-    options.reconnect_base_delay = Duration::from_millis(50);
-    options.username = (!username.is_empty()).then_some(username);
-    options.password = (!password.is_empty()).then_some(password);
 
     // Dialled without the session lock, so other requests of the session go on meanwhile.
     let connected = Client::connect_with(options).map_err(|error| error.to_string());
@@ -1006,7 +979,8 @@ fn shards(stream: &mut TcpStream, session_id: &str) -> std::io::Result<()> {
             session.port,
         )
     };
-    let (listed, version) = {
+    let gateway = is_gateway(&host);
+    let (listed, version, id) = {
         let mut direct = direct.lock().expect("client");
         let listed = execute_read_retry(&mut direct, &["CLUSTER", "SHARDS"]);
         let version = direct
@@ -1015,8 +989,14 @@ fn shards(stream: &mut TcpStream, session_id: &str) -> std::io::Result<()> {
             .as_ref()
             .and_then(topology::integer_of)
             .unwrap_or(0);
+        let id = gateway
+            .then(|| execute_read_retry(&mut direct, &["CLUSTER", "MYID"]).ok())
+            .flatten()
+            .as_ref()
+            .and_then(topology::text_of)
+            .unwrap_or_default();
 
-        (listed, version)
+        (listed, version, id)
     };
     let fallback = json!([{
         "id": 0,
@@ -1030,6 +1010,21 @@ fn shards(stream: &mut TcpStream, session_id: &str) -> std::io::Result<()> {
     let mut warnings = Vec::new();
     let listed = match listed {
         Ok(value) => match topology::parse_shards(&value).filter(|items| !items.is_empty()) {
+            Some(found) if gateway => {
+                let own = topology::behind_gateway(&found, &id, &host);
+
+                match &own {
+                    Some((_, 0)) => {}
+                    Some((_, others)) => warnings.push(format!(
+                        "An HTTP gateway reaches one node, and this cluster has {others} more. Keys, memory and scans are this node's only. Sign in with a host and port to see every node."
+                    )),
+                    None => warnings.push(
+                        "The node behind the HTTP gateway is not in its shard map.".to_owned(),
+                    ),
+                }
+
+                own.map(|(shard, _)| topology::shards_json(&[shard]))
+            }
             Some(mut found) => {
                 warnings.extend(topology::reroute_loopback(&mut found, &host));
 
@@ -1191,16 +1186,54 @@ fn parsed_port(port: &str) -> u16 {
     port.parse::<u16>().unwrap_or(6379)
 }
 
-/// TLS for every connection to the target, from the environment: `RUVIO_UI_TLS=true` turns it
-/// on (certificate and host name are checked), `RUVIO_UI_TLS_CA` is a PEM file of the CA to
+/// Whether `host` is the address of an HTTP gateway (`wss://ruvio.example.com`) and not a host
+/// name. Any scheme counts, so that `https://` gets the client's error about the scheme and not
+/// a failed name lookup.
+fn is_gateway(host: &str) -> bool {
+    host.contains("://")
+}
+
+/// The options every connection to the target or one of its nodes starts from. A gateway
+/// address is connected to over a WebSocket, and `port` is then not used.
+fn target_options(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+) -> Result<ClientOptions, String> {
+    let mut options = ClientOptions::default();
+
+    if is_gateway(host) {
+        options.websocket_url = Some(host.to_owned());
+    } else {
+        options.host = host.to_owned();
+        options.port = port;
+    }
+
+    options.tls = target_tls(host)?;
+    options.username = (!username.is_empty()).then(|| username.to_owned());
+    options.password = (!password.is_empty()).then(|| password.to_owned());
+    options.reconnect_base_delay = Duration::from_millis(50);
+
+    Ok(options)
+}
+
+/// TLS for every connection to the target, from the environment: `RUVIO_UI_TLS=true` or a
+/// `wss://` address turns it on (certificate and host name are checked), `RUVIO_UI_TLS_CA` is a PEM file of the CA to
 /// trust, `RUVIO_UI_TLS_CLIENT_CERT` / `RUVIO_UI_TLS_CLIENT_KEY` are PEM files for a server that
 /// asks for a client certificate, and `RUVIO_UI_TLS_SERVER_NAME` is the name the certificate
 /// carries when it differs from the host. `RUVIO_UI_TLS_INSECURE=true` skips verification.
-fn target_tls() -> Result<Option<TlsOptions>, String> {
-    tls_from(|name| env::var(name).ok())
+fn target_tls(host: &str) -> Result<Option<TlsOptions>, String> {
+    tls_from(host, |name| env::var(name).ok())
 }
 
-fn tls_from(get: impl Fn(&str) -> Option<String>) -> Result<Option<TlsOptions>, String> {
+fn tls_from(
+    host: &str,
+    get: impl Fn(&str) -> Option<String>,
+) -> Result<Option<TlsOptions>, String> {
+    let secure = host
+        .split_once("://")
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("wss"));
     let flag = |name: &str| {
         get(name).is_some_and(|value| {
             matches!(
@@ -1210,7 +1243,7 @@ fn tls_from(get: impl Fn(&str) -> Option<String>) -> Result<Option<TlsOptions>, 
         })
     };
 
-    if !flag("RUVIO_UI_TLS") {
+    if !secure && !flag("RUVIO_UI_TLS") {
         return Ok(None);
     }
 
@@ -1232,7 +1265,8 @@ fn tls_from(get: impl Fn(&str) -> Option<String>) -> Result<Option<TlsOptions>, 
     }))
 }
 
-/// `RUVIO_UI_TARGET_PASSWORD`, only for the configured target host and port.
+/// `RUVIO_UI_TARGET_PASSWORD`, only for the configured target host and port, or the
+/// configured gateway address.
 fn target_password(host: &str, port: u16) -> Option<String> {
     let target_host = env::var("RUVIO_UI_TARGET_HOST").unwrap_or_else(|_| "127.0.0.1".into());
     let target_port = env::var("RUVIO_UI_TARGET_PORT").unwrap_or_else(|_| "6379".into());
@@ -1249,12 +1283,20 @@ fn password_for_target(
     target: (&str, u16),
     requested: (&str, u16),
 ) -> Option<String> {
-    password.filter(|password| !password.is_empty() && target == requested)
+    // A gateway address carries its own port.
+    let same = target.0 == requested.0 && (is_gateway(target.0) || target.1 == requested.1);
+
+    password.filter(|password| !password.is_empty() && same)
 }
 
 fn defaults(stream: &mut TcpStream) -> std::io::Result<()> {
     let host = env::var("RUVIO_UI_TARGET_HOST").unwrap_or_else(|_| "127.0.0.1".into());
     let port = env::var("RUVIO_UI_TARGET_PORT").unwrap_or_else(|_| "6379".into());
+    let port = if is_gateway(&host) {
+        0
+    } else {
+        parsed_port(&port)
+    };
     let pinned = env::var_os("RUVIO_UI_TARGET_HOST").is_some()
         || env::var_os("RUVIO_UI_TARGET_PORT").is_some();
 
@@ -1264,11 +1306,11 @@ fn defaults(stream: &mut TcpStream) -> std::io::Result<()> {
         json!({
             "ok": true,
             "host": host,
-            "port": parsed_port(&port),
+            "port": port,
             // The target password never leaves the server: `connect` applies it when the
             // sign-in form leaves the password empty for this host and port.
             "password": "",
-            "password_set": target_password(&host, parsed_port(&port)).is_some(),
+            "password_set": target_password(&host, port).is_some(),
             "pinned": pinned,
         }),
     )
@@ -1430,7 +1472,7 @@ fn write_json(stream: &mut TcpStream, status: u16, body: Value) -> std::io::Resu
 mod tests {
     use super::{
         execute_read_retry, password_for_target, read_request, request_session_id, retryable_read,
-        tls_from,
+        target_options, tls_from,
     };
     use ruvio_client::{Client, ClientOptions, RespValue};
     use std::io::{Read, Write};
@@ -1439,23 +1481,24 @@ mod tests {
 
     #[test]
     fn tls_is_off_unless_asked_for() {
-        assert!(tls_from(|_| None).unwrap().is_none());
+        assert!(tls_from("db.internal", |_| None).unwrap().is_none());
         assert!(
-            tls_from(|name| (name == "RUVIO_UI_TLS").then(|| "false".to_owned()))
-                .unwrap()
-                .is_none()
+            tls_from("db.internal", |name| (name == "RUVIO_UI_TLS")
+                .then(|| "false".to_owned()))
+            .unwrap()
+            .is_none()
         );
     }
 
     #[test]
     fn tls_verifies_by_default_and_skipping_is_explicit() {
         let on = |name: &str| (name == "RUVIO_UI_TLS").then(|| "true".to_owned());
-        let tls = tls_from(on).unwrap().unwrap();
+        let tls = tls_from("db.internal", on).unwrap().unwrap();
 
         assert!(!tls.insecure_skip_verify);
         assert!(tls.ca_pem.is_none() && tls.client_cert_pem.is_none());
 
-        let skip = tls_from(|name| match name {
+        let skip = tls_from("db.internal", |name| match name {
             "RUVIO_UI_TLS" | "RUVIO_UI_TLS_INSECURE" => Some("1".to_owned()),
             _ => None,
         })
@@ -1467,7 +1510,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_ca_file_is_an_error_naming_the_variable() {
-        let error = tls_from(|name| match name {
+        let error = tls_from("db.internal", |name| match name {
             "RUVIO_UI_TLS" => Some("true".to_owned()),
             "RUVIO_UI_TLS_CA" => Some("/nonexistent/ca.pem".to_owned()),
             _ => None,
@@ -1594,6 +1637,56 @@ mod tests {
             None
         );
         assert_eq!(password_for_target(None, target, target), None);
+    }
+
+    #[test]
+    fn the_target_password_is_only_for_the_target_gateway() {
+        let target = ("wss://ruvio.example.com", 6379);
+
+        assert_eq!(
+            password_for_target(Some("pw".into()), target, ("wss://ruvio.example.com", 0)),
+            Some("pw".into())
+        );
+        assert_eq!(
+            password_for_target(Some("pw".into()), target, ("wss://evil.example", 0)),
+            None
+        );
+        assert_eq!(
+            password_for_target(Some("pw".into()), target, ("ws://ruvio.example.com", 0)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_gateway_address_becomes_the_websocket_url() {
+        let gateway = target_options("wss://ruvio.example.com", 0, "", "pw").unwrap();
+
+        assert_eq!(
+            gateway.websocket_url.as_deref(),
+            Some("wss://ruvio.example.com")
+        );
+        assert_eq!(gateway.username, None);
+        assert_eq!(gateway.password.as_deref(), Some("pw"));
+
+        let direct = target_options("db.internal", 6380, "app", "").unwrap();
+
+        assert_eq!(direct.websocket_url, None);
+        assert_eq!((direct.host.as_str(), direct.port), ("db.internal", 6380));
+        assert_eq!(direct.username.as_deref(), Some("app"));
+        assert_eq!(direct.password, None);
+    }
+
+    #[test]
+    fn a_wss_address_turns_tls_on_and_keeps_the_settings() {
+        let skip = |name: &str| (name == "RUVIO_UI_TLS_INSECURE").then(|| "true".to_owned());
+
+        assert!(
+            tls_from("WSS://ruvio.example.com", skip)
+                .unwrap()
+                .unwrap()
+                .insecure_skip_verify
+        );
+        assert!(tls_from("ws://ruvio.example.com", skip).unwrap().is_none());
     }
 
     #[test]
