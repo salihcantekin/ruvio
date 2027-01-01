@@ -20,6 +20,13 @@ curl http://127.0.0.1:8080/ -H "Authorization: Bearer change-me" -d '["SET","gre
 # {"result":"OK"}
 ```
 
+With the Docker image:
+
+```bash
+docker run --rm -p 127.0.0.1:8080:8080 \
+  -e RUVIO_REQUIREPASS=change-me -e RUVIO_HTTP_ADDR=0.0.0.0:8080 salihcantekin/ruvio:linux
+```
+
 The server needs a password (`requirepass` or an ACL user); without one every HTTP request is
 answered with 401. With TLS on the RESP port `http_address` is refused: start the gateway by
 itself.

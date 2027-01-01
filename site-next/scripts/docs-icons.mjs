@@ -33,6 +33,7 @@ const PAGE_ICON = {
   idem: "repeat",
   recovery: "lifebuoy",
   coordinator: "shield",
+  "http-gateway": "network",
   resilience: "shield",
   observability: "activity",
   limits: "gauge",

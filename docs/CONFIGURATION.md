@@ -19,6 +19,7 @@ shards = 1
 port_mode = "per-shard"  # shards > 1: "per-shard" (default) = port + i per shard and cluster discovery; "single" (deprecated) = one port only. Both forward a key's command to its owning shard
 advertised_host = "127.0.0.1"  # host in CLUSTER SLOTS/SHARDS/NODES
 # advertised_port = 6379       # shard 0's announced port; omitted = bind port
+# http_address = "127.0.0.1:8080"  # also serve HTTP here, through a `ruvio gateway` process; see HTTP_GATEWAY.md
 hot_keys = []          # Redis globs; empty keeps every key on its shard
 shutdown_grace_ms = 30000
 

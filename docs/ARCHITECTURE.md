@@ -30,6 +30,8 @@ Multi-shard mode divides the Redis-compatible 16,384 hash slots across shard own
 
 The process uses Tokio on the shard owner. Linux uses epoll, macOS uses kqueue, and Windows uses IOCP. Parse, apply, and write stay on that owner. The storage core does not take a socket type.
 
+HTTP is not part of this process. `ruvio gateway` is a second one that turns HTTP requests into RESP commands on a few shared connections; a server with `http_address` starts it and keeps it running ([HTTP_GATEWAY](HTTP_GATEWAY.md)).
+
 ## Cache Alignment and SIMD
 
 The store should keep selected hot metadata cache-aligned when measurement justifies it. Alignment can prevent a field from straddling cache lines and can isolate independently written data, but it does not inherently reduce cache misses. Over-alignment can waste memory and reduce cache density.

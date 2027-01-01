@@ -33,9 +33,25 @@ const nav = [
   { id: "clients", label: "Add a client" },
   { id: "grow", label: "Replicas and clusters" },
   { id: "tls", label: "Encrypt with TLS" },
+  { id: "http", label: "Use it over HTTP" },
   { id: "ui", label: "Operator UI" },
   { id: "next", label: "Next steps" },
 ];
+
+const httpExamples = {
+  curl: `curl http://127.0.0.1:8080/ -H "Authorization: Bearer change-me" \\
+  -d '["SET","greeting","hello"]'
+# {"result":"OK"}
+
+curl http://127.0.0.1:8080/pipeline -H "Authorization: Bearer change-me" \\
+  -d '[["INCR","visits"],["GET","greeting"]]'
+# [{"result":1},{"result":"hello"}]`,
+  upstash: `import { Redis } from "@upstash/redis";
+
+const redis = new Redis({ url: "http://127.0.0.1:8080", token: "change-me" });
+await redis.set("greeting", "hello");
+console.log(await redis.get("greeting")); // hello`,
+};
 
 const profiles = [
   { name: "memory", loses: "The whole dataset. This is the default. No WAL." },
@@ -304,6 +320,47 @@ docker compose -f deploy/compose.cluster.yml stop ruvio-a1   # ruvio-a2 becomes 
           <a href="/docs/configuration/">Configuration</a>, and each client guide has a TLS section:{" "}
           <a href="/docs/clients/">Clients</a>. The operator UI connects to a TLS server with{" "}
           <code>RUVIO_UI_TLS</code>; see <a href="/docs/ui-connections/">UI connections</a>.
+        </p>
+      </section>
+
+      <section class="step panel prose" id="http" aria-labelledby="http-h">
+        <h2 id="http-h">Use it over HTTP</h2>
+        <p>
+          Some places let only HTTP through: Azure App Service on the way in, many serverless functions on the way out.
+          One setting makes Ruvio start an HTTP gateway beside itself. It is a separate process and off by default.
+          Where a normal connection works, use a client instead: it is faster.
+        </p>
+        <Tabs id="http-tabs" label="Ways to run the HTTP gateway" labels={["Next to the server", "Azure App Service", "On another machine"]}>
+          <div>
+            <CodeBlock lang="shell" code={`docker run --rm -p 127.0.0.1:8080:8080 \\
+  -e RUVIO_REQUIREPASS=change-me -e RUVIO_HTTP_ADDR=0.0.0.0:8080 \\
+  salihcantekin/ruvio:linux`} />
+          </div>
+          <div>
+            <p>Run the image as a custom container with these application settings:</p>
+            <CodeBlock lang="shell" code={`RUVIO_REQUIREPASS=a-long-random-password
+RUVIO_HTTP_ADDR=0.0.0.0:8080
+WEBSITES_PORT=8080`} />
+            <p>
+              Turn on HTTPS Only and Always On, and keep the plan at one instance: every further instance is another, empty
+              Ruvio. Data is in memory and is gone after a restart. These steps follow the App Service documentation and have
+              not been run there yet.
+            </p>
+          </div>
+          <div>
+            <CodeBlock lang="shell" code={`ruvio gateway --address 127.0.0.1:8080 --backend 10.0.0.5:6379
+# TLS to the server: add --backend-ca ca.pem`} />
+          </div>
+        </Tabs>
+        <p>A command is a JSON array, and the password is the token. An ACL user sends <code>user:password</code>.</p>
+        <CodeTabs id="http-clients" label="Send commands over HTTP" tabs={[
+          { key: "curl", label: "curl", lang: "shell", code: httpExamples.curl },
+          { key: "upstash", label: "@upstash/redis", lang: "typescript", code: httpExamples.upstash },
+        ]} />
+        <p>
+          The gateway has no TLS of its own, so put it behind something that ends TLS before it leaves your machine.
+          Blocking commands and subscriptions need a normal connection. Requests, limits, status codes and measured speed
+          are in <a href="/docs/http-gateway/">HTTP gateway</a>.
         </p>
       </section>
 
