@@ -132,6 +132,8 @@ class ClusterRuvio(Ruvio):
             ValueError: ``unix_socket_path`` was given; cluster mode needs ``host``/``port``.
             ConnectionError: ``lazy=False`` and the seed cannot be reached.
         """
+        if kwargs.get("websocket_url") is not None:
+            raise ValueError("cluster mode cannot be combined with websocket_url: a WebSocket reaches one server")
         super().__init__(*args, **kwargs)
         o = self._conn.opts
         if o.unix_socket_path:

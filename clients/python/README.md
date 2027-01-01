@@ -478,6 +478,22 @@ client = ruvio.Ruvio.from_url("ruvios://cache.internal:6379")   # rediss:// is t
 
 `tls_ca_file` (PEM) trusts your private CA instead of the system roots. `tls_cert_file` and `tls_key_file` (PEM) answer a server that demands mutual TLS (`tls_client_auth`). `tls_server_name` is the name the certificate carries when you connect by IP address. Pass a ready `ssl.SSLContext` as `tls=` to control everything yourself. `tls_insecure_skip_verify=True` accepts any certificate and skips the host name check, which removes the protection against someone in the middle: use it for a throwaway test only. The handshake is part of the connect (bounded by `connect_timeout`), so a refused certificate raises `ruvio.ConnectionError`. A TLS option without `tls=True`, or `tls` with `unix_socket_path`, raises `ValueError`. Measured: the live TLS tests (`tests/test_tls_live.py`, sync and asyncio); the latency TLS adds: not measured.
 
+## Over HTTP (WebSocket)
+
+Where only HTTP gets through, connect to the server's [HTTP gateway](https://github.com/salihcantekin/ruvio/blob/main/docs/HTTP_GATEWAY.md) with a `ws://` or `wss://` address. Everything above the connection works as over TCP, in the sync and the asyncio client, including pipelines, transactions, blocking commands, `SELECT` and Pub/Sub.
+
+```python
+client = ruvio.Ruvio.from_url("wss://gateway.example.com", password="s3cret")   # or websocket_url="wss://..."
+client.set("greeting", "hello")
+client.get("greeting")   # 'hello'
+```
+
+An empty path means `/ws`; ports default to 80 and 443. A password is required (in the URL or as `password=`; an argument wins), and user and password must be visible ASCII. `wss://` takes the same `tls_*` options as `tls=True`. Limits:
+
+- One server: `cluster`, `seeds`, `sentinel_master` and replica reads raise `ValueError`, the primary is not followed, and `MOVED` is returned as an error.
+- Slower than TCP: every byte passes through the gateway and is masked in Python. How much slower: not measured.
+- No HTTP proxy is used; the client connects to the address itself.
+
 ## Tests
 
 ```bash
@@ -518,6 +534,9 @@ RUVIO_TEST_FLUSHALL=1 ...                                               # also r
 - `tests/test_multi_node_live.py` needs `RUVIO_MULTINODE_A_ADDR`, `RUVIO_MULTINODE_B_ADDR` and
   `RUVIO_MULTINODE_STALE_ADDR` (a two-node cluster and a node with an older map, started by
   `scripts/run_with_servers.sh`) and checks that the client follows `MOVED`. Without them it is skipped.
+- `tests/test_websocket.py` needs no server (codec, URL and token rules, both clients against a fake gateway).
+  `tests/test_websocket_live.py` needs `RUVIO_WS_URL`, `RUVIO_WS_PASSWORD` and, for `wss://`, `RUVIO_WSS_URL` with
+  `RUVIO_TLS_CA` (`scripts/run_with_servers.sh` sets them). Without them it is skipped.
 - `tests/test_failover_live.py` needs `RUVIO_FAILOVER_ADDRS` and `RUVIO_FAILOVER_REPLICATION` (a primary and a replica, comma
   separated, primary first, and their replication addresses); `scripts/run_with_servers.sh` starts them. It swaps the roles
   with `REPLICAOF` and checks that the client follows, that `follow_primary=False` gets `READONLY`, and that a reconnect lands

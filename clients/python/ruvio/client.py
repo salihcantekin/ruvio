@@ -36,6 +36,7 @@ from ._models import Message
 from ._pipeline import PipelineBase
 from ._resp import NEED, Push, encode, make_parser
 from ._tls import make_context
+from ._websocket import bearer_token, dial, split_url
 from .errors import ConnectionError, LockError, NoScriptError, ProtocolError, ResponseError, RuvioError, TimeoutError
 
 __all__ = ["Ruvio", "Pipeline", "PubSub", "Lock", "parse_url"]
@@ -47,17 +48,19 @@ def parse_url(url: str) -> Dict[str, Any]:
     Accepted forms: ``ruvio://[user:pass@]host[:port][/db]`` (``redis://`` and ``tcp://`` are the
     same), ``ruvios://`` (``rediss://`` is the same; TLS with the certificate and host name checked), and
     ``unix:///path/to/socket``. The port defaults to 6379, the database to 0. User and password are
-    percent-decoded.
+    percent-decoded. ``ws://[user:pass@]host[:port][/path]`` and ``wss://`` (TLS) reach the server through the
+    HTTP gateway: the port defaults to 80 or 443, the path to ``/ws``.
 
     Args:
         url: The URL.
 
     Returns:
-        A dict with some of ``host``, ``port``, ``db``, ``username``, ``password``, ``tls`` and
-        ``unix_socket_path``.
+        A dict with some of ``host``, ``port``, ``db``, ``username``, ``password``, ``tls``,
+        ``unix_socket_path`` and ``websocket_url``.
 
     Raises:
-        ValueError: Unsupported scheme, or a database part that is not an integer.
+        ValueError: Unsupported scheme, a database part that is not an integer, or a WebSocket URL with a
+            fragment or without a host.
 
     Example:
         parse_url("ruvio://app:s3cret@cache.local:6380/2")
@@ -65,7 +68,9 @@ def parse_url(url: str) -> Dict[str, Any]:
     """
     u = urlparse(url)
     opts: Dict[str, Any] = {}
-    if u.scheme == "unix":
+    if u.scheme in ("ws", "wss"):
+        opts["websocket_url"] = split_url(url).url
+    elif u.scheme == "unix":
         opts["unix_socket_path"] = u.path
     else:
         if u.scheme not in ("ruvio", "redis", "tcp", "ruvios", "rediss"):
@@ -123,6 +128,27 @@ def _parse_seeds(seeds: Optional[Sequence[Union[str, Tuple[str, int]]]]) -> Opti
     return out or None
 
 
+def _websocket_options(
+    url: str,
+    username: Optional[str],
+    password: Optional[str],
+    tls: Union[bool, ssl.SSLContext],
+    excluded: Dict[str, Any],
+) -> Tuple[str, str, int, Optional[str], Optional[str], Union[bool, ssl.SSLContext]]:
+    """Checks the arguments that come with ``websocket_url`` and returns ``(url, host, port, username, password, tls)``.
+    Credentials given as arguments win over those in the URL."""
+    target = split_url(url)
+    used = [name for name, value in excluded.items() if value]
+    if used:
+        raise ValueError(f"websocket_url reaches one server: it cannot be combined with {', '.join(used)}")
+    if tls and not target.tls:
+        raise ValueError("tls needs a wss:// address")
+    username = target.username if username is None else username
+    password = target.password if password is None else password
+    bearer_token(username, password)  # a token that cannot be sent is refused before anything connects
+    return target.url, target.host, target.port, username, password, tls or target.tls
+
+
 class _Options:
     __slots__ = (
         "host",
@@ -144,6 +170,7 @@ class _Options:
         "sentinel_master",
         "tls_context",
         "tls_server_name",
+        "websocket_url",
     )
 
     def __init__(self, **kw: Any) -> None:
@@ -152,7 +179,8 @@ class _Options:
 
     def handshake(self) -> List[Tuple[Conv, bytes]]:
         cmds: List[Tuple[Conv, bytes]] = []
-        if self.password is not None:
+        # the gateway has already authenticated a WebSocket, with the token of the upgrade
+        if self.password is not None and self.websocket_url is None:
             if self.username is not None:
                 cmds.append((None, encode("AUTH", (self.username, self.password))))
             else:
@@ -229,7 +257,9 @@ class _Conn:
         if host is None:
             host, port = o.host, o.port
         try:
-            if o.unix_socket_path:
+            if o.websocket_url is not None:
+                sock = dial(o)
+            elif o.unix_socket_path:
                 sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 sock.settimeout(o.connect_timeout)
                 sock.connect(o.unix_socket_path)
@@ -537,6 +567,8 @@ class Ruvio(Commands):
             coordinators: the client asks each with ``SENTINEL get-master-addr-by-name`` and confirms the answer with
             ``ROLE``; the first connect fails with :class:`ruvio.ProtocolError` when none names a primary.
             Needs ``follow_primary``.
+        websocket_url: ``ws://`` or ``wss://`` address of the HTTP gateway, used instead of ``host``/``port``
+            (``from_url`` takes the same address). Needs a password; one server only.
 
     Example:
         from ruvio import Ruvio
@@ -585,6 +617,7 @@ class Ruvio(Commands):
         tls_key_file: Optional[str] = None,
         tls_server_name: Optional[str] = None,
         tls_insecure_skip_verify: bool = False,
+        websocket_url: Optional[str] = None,
     ) -> None:
         """Creates the client. See the class docstring for the meaning of every argument.
 
@@ -618,6 +651,8 @@ class Ruvio(Commands):
             tls_key_file: PEM private key of ``tls_cert_file``; may be left out when the key is in the certificate file.
             tls_server_name: The name the certificate carries, when it differs from the host.
             tls_insecure_skip_verify: Accept any certificate and skip the host name check (throwaway tests only).
+            websocket_url: ``ws://`` or ``wss://`` address of the HTTP gateway, used instead of ``host``/``port``.
+                Needs a password, and reaches one server only.
 
         Raises:
             ValueError: A seed has an empty host or a port outside 1-65535, ``read_policy`` is unknown, or
@@ -626,6 +661,18 @@ class Ruvio(Commands):
             ProtocolError: ``lazy=False``, ``sentinel_master`` is set and no coordinator names a primary.
         """
         seed_list = _parse_seeds(seeds)
+        if websocket_url is not None:
+            excluded = {
+                "unix_socket_path": unix_socket_path,
+                "seeds": seed_list,
+                "sentinel_master": sentinel_master is not None,
+                "cluster": cluster,
+                "read_policy": policy_code(read_policy),
+            }
+            websocket_url, host, port, username, password, tls = _websocket_options(
+                websocket_url, username, password, tls, excluded
+            )
+            follow_primary = False
         if seed_list:
             if unix_socket_path:
                 raise ValueError("seeds cannot be combined with unix_socket_path")
@@ -659,6 +706,7 @@ class Ruvio(Commands):
             sentinel_master=sentinel_master,
             tls_context=tls_context,
             tls_server_name=tls_server_name,
+            websocket_url=websocket_url,
         )
         self._conn = _Conn(opts)
         self._decode = decode_responses
