@@ -2742,15 +2742,15 @@ fn a_slow_checkpoint_commit_does_not_hold_the_shard() {
 
     wait_until_listening(address, &server);
     let before = published_generation(&persistence);
-    let delayed = slow_commits(&persistence.data_dir, || {
-        vec![writes_for_three_seconds(address, "key")]
+    let ((), commits) = slow_commits(&persistence.data_dir, || {
+        write_through_two_commits(&persistence.data_dir, address, "key");
     });
 
     // The commits that were delayed still publish their rounds.
     wait_for_round_after(&persistence, before, address, "key");
     stop.request();
     join_within(server, PATIENCE).unwrap();
-    assert_writes_kept_moving(&delayed);
+    assert_eq!(commits.on_shard_thread, 0, "{commits:?}");
 }
 
 /// The same with two shards, whose files go to one round that commits once both are in.
@@ -2763,22 +2763,18 @@ fn a_slow_round_commit_does_not_hold_either_shard() {
         serve_two_shards_with(move |config| config.persistence = configured);
     let (left, right) = (key_on_shard(0, "left"), key_on_shard(1, "right"));
     let before = published_generation(&persistence);
-    let delayed = slow_commits(&persistence.data_dir, || {
-        let watcher = {
-            let right = right.clone();
-
-            thread::spawn(move || writes_for_three_seconds(right_addr, &right))
-        };
-        let slowest_left = writes_for_three_seconds(left_addr, &left);
-
-        vec![slowest_left, watcher.join().unwrap()]
+    let ((), commits) = slow_commits(&persistence.data_dir, || {
+        thread::scope(|scope| {
+            scope.spawn(|| write_through_two_commits(&persistence.data_dir, right_addr, &right));
+            write_through_two_commits(&persistence.data_dir, left_addr, &left);
+        });
     });
 
     wait_for_round_after(&persistence, before, left_addr, &left);
     stop.request();
     join_within(left_server, PATIENCE).unwrap();
     join_within(right_server, PATIENCE).unwrap();
-    assert_writes_kept_moving(&delayed);
+    assert_eq!(commits.on_shard_thread, 0, "{commits:?}");
 }
 
 /// A `BGSAVE` that arrives while a finished file is still being committed is not refused:
@@ -2791,7 +2787,7 @@ fn a_bgsave_during_a_slow_commit_starts_after_it() {
     let (address, stop, server) = serve_with(move |config| config.persistence = configured);
 
     wait_until_listening(address, &server);
-    let ((reply, during), delayed) = slow_commits(&persistence.data_dir, || {
+    let ((reply, during), commits) = slow_commits(&persistence.data_dir, || {
         assert_eq!(
             request(address, &resp(&[&[b"SET", b"key", b"v"]])),
             b"+OK\r\n"
@@ -2800,7 +2796,7 @@ fn a_bgsave_during_a_slow_commit_starts_after_it() {
         // for most of `SLOW_COMMIT`.
         let deadline = Instant::now() + PATIENCE;
 
-        while delayed_commits(&persistence.data_dir) == 0 {
+        while slow_commit(&persistence.data_dir).started == 0 {
             assert!(Instant::now() < deadline, "no checkpoint was committed");
             thread::sleep(Duration::from_millis(5));
         }
@@ -2810,7 +2806,7 @@ fn a_bgsave_during_a_slow_commit_starts_after_it() {
         )
     });
 
-    assert!(delayed > 0);
+    assert!(commits.started > 0);
     assert_eq!(
         String::from_utf8_lossy(&reply),
         "+Background saving started\r\n"
@@ -2841,64 +2837,69 @@ fn slow_commit_persistence(directory: &std::path::Path) -> PersistenceConfig {
 const SLOW_COMMIT: Duration = Duration::from_millis(1500);
 
 /// Runs `writes` while every round commit in `directory` takes [`SLOW_COMMIT`] longer.
-/// What `writes` returned, and how many commits were delayed meanwhile.
-fn slow_commits<T>(directory: &std::path::Path, writes: impl FnOnce() -> T) -> (T, u32) {
-    crate::persistence::COMMIT_DELAYS.lock().unwrap().push((
-        directory.to_path_buf(),
-        SLOW_COMMIT,
-        0,
-    ));
+/// What `writes` returned, and what the delayed commits did meanwhile.
+fn slow_commits<T>(
+    directory: &std::path::Path,
+    writes: impl FnOnce() -> T,
+) -> (T, crate::persistence::SlowCommitDir) {
+    crate::persistence::COMMIT_DELAYS
+        .lock()
+        .unwrap()
+        .push(crate::persistence::SlowCommitDir {
+            dir: directory.to_path_buf(),
+            delay: SLOW_COMMIT,
+            started: 0,
+            finished: 0,
+            on_shard_thread: 0,
+        });
     let result = writes();
-    let delayed = delayed_commits(directory);
+    let commits = slow_commit(directory);
 
     crate::persistence::COMMIT_DELAYS
         .lock()
         .unwrap()
-        .retain(|(dir, _, _)| dir != directory);
-    (result, delayed)
+        .retain(|slow| slow.dir != directory);
+    (result, commits)
 }
 
-/// How many commits in `directory` were delayed so far.
-fn delayed_commits(directory: &std::path::Path) -> u32 {
+/// What the delayed commits in `directory` did so far.
+fn slow_commit(directory: &std::path::Path) -> crate::persistence::SlowCommitDir {
     crate::persistence::COMMIT_DELAYS
         .lock()
         .unwrap()
         .iter()
-        .find(|(dir, _, _)| dir == directory)
-        .map_or(0, |(_, _, delayed)| *delayed)
+        .find(|slow| slow.dir == directory)
+        .cloned()
+        .unwrap()
 }
 
-/// A slow commit overlapped the writes, and no write waited for one.
-fn assert_writes_kept_moving((slowest, delayed): &(Vec<Duration>, u32)) {
-    assert!(*delayed > 0, "no commit was delayed while the writes ran");
-    for slowest in slowest {
+/// Writes `key` until two delayed commits in a row each saw a write start and end while the
+/// commit was held. A shard that waits for its commits never completes one in that time; a
+/// write that waits for a stalled disk of the test machine only costs another round.
+fn write_through_two_commits(directory: &std::path::Path, address: SocketAddr, key: &str) {
+    let commits = || {
+        let commits = slow_commit(directory);
+        (commits.started, commits.finished)
+    };
+    let deadline = Instant::now() + PATIENCE;
+    let (mut in_a_row, mut last) = (0u32, 0u32);
+
+    while in_a_row < 2 {
         assert!(
-            *slowest < SLOW_COMMIT * 2 / 3,
-            "a write waited {slowest:?} while a checkpoint was committed"
+            Instant::now() < deadline,
+            "no write completed while a checkpoint was committed: {:?}",
+            slow_commit(directory)
         );
-    }
-}
+        let before = commits();
+        let reply = request_within(address, &resp(&[&[b"SET", key.as_bytes(), b"v"]]), PATIENCE);
+        let (started, finished) = commits();
 
-/// Writes `key` for 3 s, long enough for a checkpoint to start committing and be waited
-/// for. The slowest write.
-fn writes_for_three_seconds(address: SocketAddr, key: &str) -> Duration {
-    let started = Instant::now();
-    let mut slowest = Duration::ZERO;
-    let mut written = 0u32;
-
-    while started.elapsed() < Duration::from_secs(3) {
-        let asked = Instant::now();
-        let reply = request_within(
-            address,
-            &resp(&[&[b"SET", key.as_bytes(), written.to_string().as_bytes()]]),
-            Duration::from_secs(10),
-        );
-
-        slowest = slowest.max(asked.elapsed());
         assert_eq!(reply, b"+OK\r\n");
-        written += 1;
+        if before == (started, finished) && started > finished && started != last {
+            in_a_row = if started == last + 1 { in_a_row + 1 } else { 1 };
+            last = started;
+        }
         // Paces the writes; nothing is asserted after it.
         thread::sleep(Duration::from_millis(20));
     }
-    slowest
 }

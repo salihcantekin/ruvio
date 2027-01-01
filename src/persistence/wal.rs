@@ -175,7 +175,7 @@ impl SlowSyncDir {
 
 /// A single-shard server runs its shard on the thread that called `serve`.
 #[cfg(test)]
-fn on_shard_thread() -> bool {
+pub(super) fn on_shard_thread() -> bool {
     std::thread::current()
         .name()
         .is_none_or(|name| !name.starts_with("ruvio-") || name.starts_with("ruvio-evented"))
